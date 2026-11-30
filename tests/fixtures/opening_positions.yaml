@@ -1,0 +1,8 @@
+# Holding bought before the statement starts (pre-split quantity).
+positions:
+  - ticker: ZZZF
+    quantity: 0.32574085
+    avg_price: 700.00
+    currency: USD
+    buy_date: 2025-01-15
+    fx_rate: 1.03

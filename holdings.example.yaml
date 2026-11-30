@@ -1,0 +1,15 @@
+# Manual alternative to the Revolut CSV. Copy to holdings.yaml (git-ignored).
+positions:
+  - ticker: AAPL
+    quantity: 10
+    avg_price: 185.40
+    currency: USD
+    buy_date: 2024-03-01
+    fx_rate: 1.084        # USD per EUR on buy_date (optional, but needed for EUR cost basis)
+  - ticker: ASML.AS
+    quantity: 2
+    avg_price: 870.00
+    currency: EUR
+    buy_date: 2024-05-10
+cash:
+  USD: 250.00

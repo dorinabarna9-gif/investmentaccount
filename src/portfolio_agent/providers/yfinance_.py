@@ -1,0 +1,109 @@
+"""Yahoo Finance via `yfinance` (free, no key). Unofficial API, so expect occasional gaps."""
+
+from __future__ import annotations
+
+import logging
+from datetime import date, timedelta
+from typing import Any
+
+import pandas as pd
+
+from portfolio_agent.providers.base import DataUnavailable, PriceHistory, Profile, now_utc
+
+log = logging.getLogger(__name__)
+
+# yfinance `info` key → our fundamentals key. Values are copied as-is (ratios are fractions).
+_FUNDAMENTALS = {
+    "marketCap": "market_cap",
+    "trailingPE": "pe_trailing",
+    "forwardPE": "pe_forward",
+    "pegRatio": "peg",
+    "priceToSalesTrailing12Months": "ps_ttm",
+    "priceToBook": "pb",
+    "enterpriseToEbitda": "ev_ebitda",
+    "revenueGrowth": "revenue_growth_yoy",
+    "earningsGrowth": "earnings_growth_yoy",
+    "grossMargins": "gross_margin",
+    "operatingMargins": "operating_margin",
+    "profitMargins": "net_margin",
+    "returnOnEquity": "roe",
+    "debtToEquity": "debt_to_equity_pct",
+    "freeCashflow": "free_cash_flow",
+    "totalCash": "total_cash",
+    "totalDebt": "total_debt",
+    "beta": "beta",
+    "dividendYield": "dividend_yield_pct",
+    "fiftyTwoWeekHigh": "high_52w",
+    "fiftyTwoWeekLow": "low_52w",
+    "recommendationKey": "analyst_consensus",
+    "numberOfAnalystOpinions": "analyst_count",
+    "targetMeanPrice": "analyst_target_mean",
+    "expenseRatio": "expense_ratio",
+    "netExpenseRatio": "expense_ratio",
+    "totalAssets": "fund_aum",
+}
+
+
+class YFinanceProvider:
+    name = "yfinance"
+
+    def __init__(self) -> None:
+        import yfinance  # imported lazily so tests and offline commands don't need it
+
+        # yfinance logs HTTP errors straight to the terminal. We surface failures as DataUnavailable
+        # (shown under "Data issues") instead, so its own logger is silenced.
+        logging.getLogger("yfinance").setLevel(logging.CRITICAL)
+        self._yf = yfinance
+
+    def history(self, symbol: str, days: int) -> PriceHistory:
+        t = self._yf.Ticker(symbol)
+        try:
+            df = t.history(start=date.today() - timedelta(days=days), auto_adjust=True, raise_errors=True)
+        except Exception as exc:  # yfinance raises many types
+            raise DataUnavailable(f"{symbol}: {type(exc).__name__}: {exc}") from exc
+        if df is None or df.empty:
+            raise DataUnavailable(f"{symbol}: no price history returned")
+        bars = pd.DataFrame(
+            {
+                "open": df["Open"].to_numpy(),
+                "high": df["High"].to_numpy(),
+                "low": df["Low"].to_numpy(),
+                "close": df["Close"].to_numpy(),
+                "volume": df["Volume"].to_numpy(),
+            },
+            index=pd.DatetimeIndex(pd.to_datetime([d.date() for d in df.index])),
+        ).dropna(subset=["close"])
+        bars = bars[~bars.index.duplicated(keep="last")]
+        meta: dict[str, Any] = getattr(t, "history_metadata", None) or {}
+        return PriceHistory(symbol=symbol, currency=meta.get("currency"), source=self.name,
+                            fetched_at=now_utc(), bars=bars)
+
+    def profile(self, symbol: str) -> Profile:
+        t = self._yf.Ticker(symbol)
+        try:
+            info: dict[str, Any] = t.info or {}
+        except Exception as exc:
+            raise DataUnavailable(f"{symbol}: {type(exc).__name__}: {exc}") from exc
+        if not info or info.get("quoteType") is None:
+            raise DataUnavailable(f"{symbol}: no profile returned")
+        fundamentals = {ours: info[theirs] for theirs, ours in _FUNDAMENTALS.items() if info.get(theirs) is not None}
+        try:
+            cal = t.calendar or {}
+            dates = cal.get("Earnings Date") if isinstance(cal, dict) else None
+            if dates:
+                # Yahoo returns the *last* report date when the next one isn't scheduled yet,
+                # so only future dates count as "next".
+                upcoming = sorted(d for d in dates if d >= date.today())
+                if upcoming:
+                    fundamentals["next_earnings"] = str(upcoming[0])
+                else:
+                    fundamentals["last_earnings"] = str(max(dates))
+        except Exception:  # calendar is often missing for ETFs and non-US listings
+            log.debug("no calendar for %s", symbol)
+        return Profile(
+            symbol=symbol, source=self.name, fetched_at=now_utc(),
+            name=info.get("longName") or info.get("shortName"),
+            quote_type=info.get("quoteType"), sector=info.get("sector"), industry=info.get("industry"),
+            country=info.get("country"), currency=info.get("currency"), exchange=info.get("exchange"),
+            category=info.get("category"), fundamentals=fundamentals,
+        )

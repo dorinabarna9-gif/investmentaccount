@@ -1,0 +1,56 @@
+# Copy to config.yaml (git-ignored). Every key is optional; these are the defaults.
+base_currency: EUR
+
+market_data:
+  provider: yfinance
+  db_path: data/agent.db     # SQLite cache + price archive
+  lookback_days: 365
+  history_ttl_minutes: 30
+  profile_ttl_hours: 24
+  max_price_age_days: 4      # older prices are flagged STALE
+
+# Revolut ticker → Yahoo symbol. Pinned entries skip auto-resolution.
+symbols: {}               # e.g. {SAP: SAP.DE}; run `agent symbols` to generate
+risk_free_rate: 0.02        # annual, for Sharpe; an assumption, so set the current EUR rate
+
+portfolio:
+  path: data/statement.csv      # or a list: [data/statement.csv, opening_positions.yaml]
+  format: auto                  # auto | revolut | yaml
+
+revolut:
+  # How to read the CSV "FX Rate" column. quote_per_base = USD per EUR (≈1.08).
+  # If your EUR cost basis looks ~15% off, try base_per_quote.
+  fx_rate_convention: quote_per_base
+  # Old → new ticker for symbol changes (Revolut has no row for them), e.g. {OLDTICKER: NEWTICKER}
+  ticker_renames: {}
+  # Spin-offs are missing from the statement too. Example:
+  #   - {type: spinoff, parent: ABC, child: XYZ, date: 2026-04-20, ratio: 1, cost_fraction: 0}
+  corporate_actions: []
+
+profile:
+  risk_tolerance: aggressive
+  horizon: "<2y"
+  excluded_sectors: []
+  excluded_tickers: []
+
+risk:                           # fractions: 0.20 = 20%
+  max_position_weight: 0.20     # single stocks only
+  max_etf_weight: null          # ETFs are not capped (set e.g. 0.50 to cap them)
+  max_sector_weight: 0.50
+  max_currency_weight: 0.70     # warning only
+  intraday_move_alert: 0.05
+  volume_spike_multiple: 2.0
+  review_drawdown_from_cost: -0.10
+  review_drawdown_from_20d_high: -0.10
+  stop_loss_from_cost: -0.20
+  earnings_warning_days: 5
+
+tax:                            # flags only, never advice
+  holding_period_thresholds_days: [365, 730]
+  lookahead_days: 30
+
+alerts:
+  channel: telegram             # telegram | terminal
+
+benchmark: "^GSPC"
+watchlist: []
