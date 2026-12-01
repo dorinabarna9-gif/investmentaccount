@@ -11,6 +11,7 @@ A personal, **advisory-only** agent that monitors a Revolut stock portfolio, tra
 | 1 | Scaffold, config, Revolut CSV + YAML parsers, FIFO ledger, FX split, tax flags, `agent import` | ✅ done |
 | 2 | Market data (yfinance behind provider interface), SQLite cache, risk metrics, `agent portfolio` / `analyze` / `symbols` | ✅ done |
 | 3 | News ingestion (Finnhub + RSS), dedupe and relevance filter, cited Claude summaries (`agent news`) | ✅ built; real Claude calls untested until a key is set |
+| 3b | Investor profile (`investor_profile.yaml`) as single source of truth; `agent risk` (target progress, risk fit, historical stress vs drawdown limit, review flags); `agent alerts` (sharp-drop alerts) | ✅ built; model-written alerts untested until a key is set |
 | 4 | Recommendation engine, risk rules, `recommendations_log` | — |
 | 5 | Scheduling, Telegram alerts, daily and weekly Markdown reports | — |
 | 6 | (optional) Streamlit dashboard, recommendation backtest | — |
@@ -52,6 +53,21 @@ uv run agent import data/statement.csv --lots
 ```bash
 uv run agent import holdings.yaml --json
 ```
+
+## Investor profile
+
+`investor_profile.yaml` is the single source of truth for capital, target, horizon, drawdown tolerance, style and behaviour. Thresholds you did not state (position caps, drop triggers, minimum position size, the Sharpe and drawdown-per-volatility assumptions used to judge the target) are labelled defaults under `limits:` in `src/portfolio_agent/profile.py`; override any of them under an optional `limits:` key. Risk limits no longer go in `config.yaml`.
+
+```bash
+uv run agent risk
+```
+
+```bash
+uv run agent alerts --assess
+```
+
+- `risk` shows progress against the 12-20% target (a benchmark, never a reason to take risk), whether risk looks too high or too low for it, a historical stress test (Feb-Mar 2020, 2022) against your drawdown limit, and concentration/size review flags. Flags start a review, never a trade. It also reports where the profile conflicts with itself.
+- `alerts` lists holdings that crossed a drop threshold. With `--assess` Claude explains the move from cited news. A drop alone never produces a trim or add leaning, and without news evidence the leaning is hold at low confidence.
 
 ## Market data commands
 

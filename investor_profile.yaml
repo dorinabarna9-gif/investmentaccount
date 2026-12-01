@@ -1,0 +1,40 @@
+investor:
+  type: private individual
+  capital_eur: 10000
+  platform: Revolut
+  base_currency: EUR
+
+objectives:
+  target_annual_return: "12-20%"
+  target_type: aspiration   # monitor against it, never chase it
+  horizon_years: "1-3"
+  review_horizon_note: "Theses are built on multi-year business quality, but review against a 1-3 year window"
+
+risk:
+  max_tolerated_drawdown_pct: 30
+  alert_if_estimated_downside_exceeds_limit: true
+  concentration_flags_are_reviews_not_trades: true
+
+style:
+  primary: [quality_compounders, growth_thematic]
+  preferred_themes: [technology_ai, healthcare]
+  exclusions: []
+
+portfolio_structure:
+  structure: "5-8 individual stocks plus ETFs"
+  core_quality: "mainly large, profitable companies"
+  speculative_sleeve: "small allocation to higher-risk/higher-reward names, clearly labelled, sized small"
+  markets: [US, Europe]
+  instruments: [stocks, ETFs]
+
+behaviour:
+  on_sharp_drop: "warn_and_let_user_decide"   # explain what happened, never auto-sell
+  hold_is_valid_default: true
+  discovery_enabled: true
+  decisions_driven_by: "thesis, valuation and news, not price or indicator rules"
+
+reporting:
+  frequency: daily
+  delivery: telegram
+  detail: short_bullets
+  full_reports_on_demand: true

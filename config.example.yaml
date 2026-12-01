@@ -27,23 +27,8 @@ revolut:
   #   - {type: spinoff, parent: ABC, child: XYZ, date: 2026-04-20, ratio: 1, cost_fraction: 0}
   corporate_actions: []
 
-profile:
-  risk_tolerance: aggressive
-  horizon: "<2y"
-  excluded_sectors: []
-  excluded_tickers: []
-
-risk:                           # fractions: 0.20 = 20%
-  max_position_weight: 0.20     # single stocks only
-  max_etf_weight: null          # ETFs are not capped (set e.g. 0.50 to cap them)
-  max_sector_weight: 0.50
-  max_currency_weight: 0.70     # warning only
-  intraday_move_alert: 0.05
-  volume_spike_multiple: 2.0
-  review_drawdown_from_cost: -0.10
-  review_drawdown_from_20d_high: -0.10
-  stop_loss_from_cost: -0.20
-  earnings_warning_days: 5
+# Risk limits, targets, horizon and style live in investor_profile.yaml (single source of truth).
+profile_path: investor_profile.yaml
 
 tax:                            # flags only, never advice
   holding_period_thresholds_days: [365, 730]

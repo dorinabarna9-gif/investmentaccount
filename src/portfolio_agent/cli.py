@@ -357,6 +357,81 @@ def symbols(config: ConfigOpt = Path("config.yaml"), refresh: RefreshOpt = False
 
 
 @app.command()
+def risk(config: ConfigOpt = Path("config.yaml"), refresh: RefreshOpt = False) -> None:
+    """Profile check: target progress, risk fit, historical stress vs your drawdown limit, review flags."""
+    from portfolio_agent.assessment import assess
+    from portfolio_agent.risk_review import build_risk_review
+
+    cfg = load_config(config)
+    pf = _load(None, None, config)
+    provider = _provider(config, refresh)
+    with console.status("Fetching market data and replaying past sell-offs…"):
+        a = assess(pf, cfg, provider, include_macro=False)
+        rr = build_risk_review(pf, cfg, provider, a)
+    style = {"ok": "green", "info": "white", "review": "yellow", "warning": "bold red"}
+
+    def show(title: str, findings) -> None:
+        if not findings:
+            return
+        console.print(f"[bold]{title}[/bold]")
+        for f in findings:
+            console.print(escape(f"  • {f.text}"), style=style[f.level])
+        console.print()
+
+    console.print(escape(" | ".join(cfg.profile.summary_lines())), style="dim")
+    console.print()
+    show("Progress against your target (aspiration, not a goal to chase)", rr.progress)
+    show("Is the risk right for the target?", rr.fit)
+    show("Plausible downside vs your drawdown tolerance", rr.downside)
+    show("Concentration and size: reviews, not trades", rr.flags or [])
+    show("Does your profile agree with itself?", rr.consistency)
+    for i in [*a.issues, *rr.issues]:
+        console.print(f"[yellow]• {escape(i)}[/yellow]")
+    console.print(f"[dim italic]{DISCLAIMER}[/dim italic]")
+
+
+@app.command()
+def alerts(
+    summary: Annotated[bool, typer.Option("--assess", help="Explain each drop with Claude (needs ANTHROPIC_API_KEY)")] = False,
+    config: ConfigOpt = Path("config.yaml"),
+    refresh: RefreshOpt = False,
+) -> None:
+    """Sharp-drop alerts for holdings: what happened, business vs sentiment, valuation, options. You decide."""
+    from portfolio_agent.alerts import build_alert, detect_drops, render_alert_text
+    from portfolio_agent.assessment import assess
+    from portfolio_agent.config import Secrets
+    from portfolio_agent.llm import AnthropicLLM
+
+    cfg = load_config(config)
+    pf = _load(None, None, config)
+    provider = _provider(config, refresh)
+    with console.status("Fetching market data…"):
+        a = assess(pf, cfg, provider, include_macro=False)
+    events = detect_drops(a.histories, cfg.risk)
+    if not events:
+        console.print("No sharp drops in your holdings. No action needed.")
+        return
+    llm = None
+    if summary:
+        key = Secrets().anthropic_api_key
+        if key:
+            llm = AnthropicLLM(key.get_secret_value(), cfg.llm.summary_model, cfg.llm.max_tokens)
+        else:
+            console.print("[yellow]--assess needs ANTHROPIC_API_KEY: showing facts only.[/yellow]")
+    service = _news_service(cfg, config, refresh) if summary else None
+    for e in events:
+        prof = a.profiles.get(e.ticker)
+        bundle = None
+        res = a.resolutions.get(e.ticker)
+        if service and res and res.symbol:
+            bundle = service.collect(e.ticker, res.symbol.replace("-", "."), prof.name if prof else None,
+                                     cfg.news.lookback_days, cfg.news.max_items_per_ticker)
+        alert = build_alert(llm, e, bundle, prof, cfg.profile)
+        console.print(escape(render_alert_text(alert)))
+        console.print()
+
+
+@app.command()
 def briefing() -> None:
     """Daily Markdown briefing (Phase 5)."""
     _not_yet(5)
