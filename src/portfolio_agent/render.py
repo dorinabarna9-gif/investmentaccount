@@ -299,3 +299,33 @@ def render_news(console: Console, bundle, summary=None) -> None:
             if any(it.id in p.cites for p in [*summary.points, *summary.watch_items]):
                 console.print(escape(f"  [{it.id}] {it.source}, {it.published_at:%Y-%m-%d}: {it.url}"), style="dim")
     console.print()
+
+
+_ACTION_COLOUR = {"Buy more": "green", "Hold": "white", "Trim": "yellow", "Sell": "red"}
+
+
+def render_recommendations(console: Console, recs: list[Any], issues: list[str]) -> None:
+    """Rule-based recommendations. Each reason shows the number behind it; gaps are listed, never filled in."""
+    t = Table(title="Recommendations (rule-based, advisory only)", title_justify="left")
+    for col in ("Ticker", "Action", "Confidence", "Weight", "vs cost", "Why (top reasons)"):
+        t.add_column(col)
+    for r in sorted(recs, key=lambda r: (["Sell", "Trim", "Buy more", "Hold"].index(r.action), r.ticker)):
+        c = _ACTION_COLOUR[r.action]
+        t.add_row(r.ticker, f"[{c}]{r.action}[/{c}]", r.confidence,
+                  pct(r.facts.weight, 1, signed=False), colour_pct(r.facts.pnl_vs_cost),
+                  escape("; ".join(r.reasons[:3])))
+    console.print(t)
+    for r in recs:
+        extra = [*(f"[dim]gap:[/dim] {escape(g)}" for g in r.data_gaps),
+                 *(f"[dim]tax note:[/dim] {escape(n)}" for n in r.facts.tax_notes)]
+        if len(r.reasons) > 3 or extra:
+            console.print(f"[bold]{r.ticker}[/bold] [dim](score {r.score:+.1f})[/dim]")
+            for line in [escape(x) for x in r.reasons[3:]] + extra:
+                console.print(f"  • {line}")
+    if issues:
+        console.print("\n[yellow]Data issues:[/yellow]")
+        for i in issues:
+            console.print(escape(f"  • {i}"))
+    console.print("\n[dim]Rules and thresholds come from your config (risk:, profile:). Technicals and news tone "
+                  "only nudge the result; hard rules decide it.[/dim]")
+    console.print(f"[dim italic]{DISCLAIMER}[/dim italic]")

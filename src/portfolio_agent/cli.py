@@ -357,6 +357,92 @@ def symbols(config: ConfigOpt = Path("config.yaml"), refresh: RefreshOpt = False
 
 
 @app.command()
+def recommend(
+    ticker: Annotated[str | None, typer.Argument(help="Only this holding (default: every open position)")] = None,
+    news_tone: Annotated[bool, typer.Option("--news", help="Add the cited Claude news tone as a small input "
+                                                           "(needs ANTHROPIC_API_KEY)")] = False,
+    log: Annotated[bool, typer.Option("--log/--no-log", help="Store the result in recommendations_log")] = True,
+    config: ConfigOpt = Path("config.yaml"),
+    refresh: RefreshOpt = False,
+) -> None:
+    """Buy more / Hold / Trim / Sell per holding from your risk rules, with the numbers behind each call."""
+    from portfolio_agent.assessment import assess
+    from portfolio_agent.cache import Store
+    from portfolio_agent.reco import build_facts, log_recommendations
+    from portfolio_agent.reco import recommend as run_engine
+    from portfolio_agent.render import render_recommendations
+
+    cfg = load_config(config)
+    pf = _load(None, None, config)
+    provider = _provider(config, refresh)
+    with console.status("Fetching market data…"):
+        a = assess(pf, cfg, provider, include_macro=False)
+    sentiment = _news_sentiment(cfg, config, provider, a, refresh, ticker) if news_tone else {}
+    facts = build_facts(a, pf, cfg, sentiment)
+    if ticker:
+        facts = [f for f in facts if f.ticker == ticker.upper()]
+        if not facts:
+            console.print(f"[red]{escape(ticker.upper())} is not an open position with usable data.[/red]")
+            raise typer.Exit(1)
+    recs = [run_engine(f, cfg, a.generated_at) for f in facts]
+    render_recommendations(console, recs, a.issues)
+    if log and recs:
+        log_recommendations(Store(cfg.market_data.db_path), recs)
+        console.print("[dim]Logged to recommendations_log (see `agent history`).[/dim]")
+
+
+def _news_sentiment(cfg, config: Path, provider, a, refresh: bool, only: str | None) -> dict[str, str]:
+    from portfolio_agent.config import Secrets
+    from portfolio_agent.llm import AnthropicLLM, LLMError
+    from portfolio_agent.llm.summarize import summarize_news
+
+    key = Secrets().anthropic_api_key
+    if not key:
+        console.print("[yellow]--news needs ANTHROPIC_API_KEY; continuing without news tone.[/yellow]")
+        return {}
+    llm = AnthropicLLM(key.get_secret_value(), cfg.llm.summary_model, cfg.llm.max_tokens)
+    service = _news_service(cfg, config, refresh)
+    out: dict[str, str] = {}
+    for t, prof in a.profiles.items():
+        res = a.resolutions.get(t)
+        if (only and t != only.upper()) or not res or not res.symbol or prof.quote_type == "ETF":
+            continue
+        with console.status(f"News tone for {t}…"):
+            bundle = service.collect(t, res.symbol.replace("-", "."), prof.name, cfg.news.lookback_days,
+                                     cfg.news.max_items_per_ticker)
+            try:
+                s = summarize_news(llm, bundle).sentiment if bundle.items else "insufficient_data"
+            except LLMError as exc:
+                console.print(f"[red]{escape(t)}: news tone failed: {escape(str(exc))}[/red]")
+                continue
+        out[t] = s
+    return out
+
+
+@app.command()
+def history(
+    ticker: Annotated[str | None, typer.Argument(help="Filter by ticker")] = None,
+    limit: Annotated[int, typer.Option("--limit", "-n")] = 20,
+    config: ConfigOpt = Path("config.yaml"),
+) -> None:
+    """Past recommendations from recommendations_log."""
+    from portfolio_agent.cache import Store
+    from portfolio_agent.reco import recent
+
+    rows = recent(Store(load_config(config).market_data.db_path), ticker, limit)
+    if not rows:
+        console.print("No recommendations logged yet. Run `agent recommend`.")
+        return
+    t = Table(title="recommendations_log")
+    for col in ("When (UTC)", "Ticker", "Action", "Confidence", "Price", "Top reason"):
+        t.add_column(col)
+    for r in rows:
+        t.add_row(r["generated_at"][:16].replace("T", " "), r["ticker"], r["action"], r["confidence"],
+                  "n/a" if r["price"] is None else f"{r['price']:,.2f}", escape((r["reasons"] or [""])[0]))
+    console.print(t)
+
+
+@app.command()
 def briefing() -> None:
     """Daily Markdown briefing (Phase 5)."""
     _not_yet(5)

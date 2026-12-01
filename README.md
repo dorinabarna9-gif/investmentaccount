@@ -10,8 +10,8 @@ A personal, **advisory-only** agent that monitors a Revolut stock portfolio, tra
 |---|---|---|
 | 1 | Scaffold, config, Revolut CSV + YAML parsers, FIFO ledger, FX split, tax flags, `agent import` | ✅ done |
 | 2 | Market data (yfinance behind provider interface), SQLite cache, risk metrics, `agent portfolio` / `analyze` / `symbols` | ✅ done |
-| 3 | News ingestion (Finnhub + RSS), dedupe and relevance filter, cited Claude summaries (`agent news`) | ✅ built; real Claude calls untested until a key is set |
-| 4 | Recommendation engine, risk rules, `recommendations_log` | — |
+| 3 | News ingestion (Finnhub + RSS), dedupe and relevance filter, cited Claude summaries (`agent news`) | ✅ done, checked against the live API |
+| 4 | Recommendation engine, risk rules, `recommendations_log` (`agent recommend`, `agent history`) | ✅ done |
 | 5 | Scheduling, Telegram alerts, daily and weekly Markdown reports | — |
 | 6 | (optional) Streamlit dashboard, recommendation backtest | — |
 
@@ -95,6 +95,28 @@ uv run agent news --summary
 - News text is treated as untrusted data: the model is told to ignore instructions inside it.
 - Feeds change. A feed that returns nothing, or stale items, is reported rather than hidden. The MarketWatch feed was removed from the defaults because it stopped updating in 2025. Seeking Alpha's feed is for personal, non-commercial use.
 - Raw news is cached in `data/agent.db` (15 minutes by default) and falls back to the last cached copy, marked STALE, if a source fails.
+
+## Recommendations
+
+```bash
+uv run agent recommend
+```
+
+```bash
+uv run agent recommend NVDA --news
+```
+
+```bash
+uv run agent history
+```
+
+- Each holding gets **Buy more / Hold / Trim / Sell** and a confidence level. The decision is deterministic and no model writes it: hard rules from your `risk:` and `profile:` config decide, and a small signal score (trend, RSI, 3-month return, optional news tone) only nudges a Hold.
+- **Rules that decide:** over the single-stock weight limit → Trim; ETF over `max_etf_weight` (if set) → Trim; at or below the stop-loss from cost → Sell; excluded ticker or sector → Sell. **Rules that warn:** sector over its limit, drawdown from cost or from the 20-day high, earnings within `earnings_warning_days`, big move, volume spike.
+- **Buy more** needs a score of at least 2, no warnings, no data gaps and a weight under half the limit. Weak signals alone can only reach a low-confidence Trim.
+- Every reason shows the number behind it. Missing or stale inputs are listed as gaps and lower the confidence. They are never filled in. Tax flags are shown as notes and never change the action.
+- `--news` adds the Phase 3 news tone (positive or negative adds or subtracts 0.5). It sends only company name, ticker and news text to Claude.
+- Each run is saved to `recommendations_log` in `data/agent.db` with the facts and flags behind it (`--no-log` to skip), ready for the Phase 6 backtest.
+- If one holding has no price, portfolio weights are unavailable for all holdings and the weight rules are skipped, with a gap shown. Pin the symbol under `symbols:` to fix it.
 
 ## How the numbers are calculated
 
