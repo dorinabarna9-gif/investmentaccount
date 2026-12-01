@@ -12,7 +12,7 @@ A personal, **advisory-only** agent that monitors a Revolut stock portfolio, tra
 | 2 | Market data (yfinance behind provider interface), SQLite cache, risk metrics, `agent portfolio` / `analyze` / `symbols` | ✅ done |
 | 3 | News ingestion (Finnhub + RSS), dedupe and relevance filter, cited Claude summaries (`agent news`) | ✅ done, checked against the live API |
 | 4 | Recommendation engine, risk rules, `recommendations_log` (`agent recommend`, `agent history`) | ✅ done |
-| 5 | Scheduling, Telegram alerts, daily and weekly Markdown reports | — |
+| 5 | Scheduling (`agent watch`), Telegram alerts, daily and weekly Markdown reports (`agent briefing`) | ✅ done; Telegram delivery untested without a bot token |
 | 6 | (optional) Streamlit dashboard, recommendation backtest | — |
 
 ## Setup
@@ -117,6 +117,25 @@ uv run agent history
 - `--news` adds the Phase 3 news tone (positive or negative adds or subtracts 0.5). It sends only company name, ticker and news text to Claude.
 - Each run is saved to `recommendations_log` in `data/agent.db` with the facts and flags behind it (`--no-log` to skip), ready for the Phase 6 backtest.
 - If one holding has no price, portfolio weights are unavailable for all holdings and the weight rules are skipped, with a gap shown. Pin the symbol under `symbols:` to fix it.
+
+## Briefings and alerts
+
+```bash
+uv run agent briefing
+```
+
+```bash
+uv run agent briefing --weekly --send
+```
+
+```bash
+uv run agent watch --once
+```
+
+- `briefing` writes `reports/daily-YYYY-MM-DD.md` (or `weekly-…`, which adds 1-week moves and risk metrics): portfolio totals, market snapshot, holdings, recommendations, items needing attention, tax-relevant notes and data issues. `--send` also sends new alerts.
+- **Alerts** are rule flags of alert or warn severity, plus big moves. The same alert isn't repeated within `alerts.cooldown_hours`, and an alert is only recorded as sent after delivery succeeds. Messages contain tickers and rule text only, never quantities or values.
+- **Telegram:** create a bot with @BotFather, put `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` in `.env`. Without them (or with `alerts.channel: terminal`) alerts print in the terminal.
+- **Scheduling:** `agent watch` loops every `alerts.watch_interval_minutes` and survives network errors. For a managed schedule use cron or systemd with `--once`, for example `0 8 * * 1-5 cd /path && uv run agent briefing --send` and `0 9 * * 1 cd /path && uv run agent briefing --weekly --send`.
 
 ## How the numbers are calculated
 

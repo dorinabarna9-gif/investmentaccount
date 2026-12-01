@@ -75,6 +75,9 @@ class TaxOptions(BaseModel):
 
 class AlertOptions(BaseModel):
     channel: Literal["telegram", "terminal"] = "telegram"
+    cooldown_hours: float = 24  # the same alert is not re-sent within this time
+    report_dir: str = "reports"
+    watch_interval_minutes: int = 60
 
 
 class MarketDataOptions(BaseModel):

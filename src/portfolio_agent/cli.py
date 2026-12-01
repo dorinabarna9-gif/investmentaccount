@@ -442,16 +442,96 @@ def history(
     console.print(t)
 
 
-@app.command()
-def briefing() -> None:
-    """Daily Markdown briefing (Phase 5)."""
-    _not_yet(5)
+def _run_cycle(cfg, config: Path, refresh: bool, weekly: bool = False, write_report: bool = False,
+               alert: bool = False, quiet: bool = False) -> str:
+    """One assess → recommend → (report) → (alert) pass. Returns the Markdown briefing."""
+    from portfolio_agent.alerts import build_briefing
+    from portfolio_agent.alerts.notify import format_alerts, mark_sent, new_alerts, select_alerts
+    from portfolio_agent.assessment import assess
+    from portfolio_agent.cache import Store
+    from portfolio_agent.reco import build_facts, log_recommendations
+    from portfolio_agent.reco import recommend as run_engine
+
+    pf = _load(None, None, config)
+    a = assess(pf, cfg, _provider(config, refresh), include_macro=True)
+    recs = [run_engine(f, cfg, a.generated_at) for f in build_facts(a, pf, cfg)]
+    store = Store(cfg.market_data.db_path)
+    log_recommendations(store, recs)
+    md = build_briefing(a, recs, weekly)
+    if write_report:
+        out = Path(cfg.alerts.report_dir) / f"{'weekly' if weekly else 'daily'}-{a.generated_at:%Y-%m-%d}.md"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(md, encoding="utf-8")
+        if not quiet:
+            console.print(f"[green]Wrote {escape(str(out))}[/green]")
+    if alert:
+        fresh = new_alerts(store, select_alerts(recs), a.generated_at, cfg.alerts.cooldown_hours)
+        if fresh:
+            notifier = _notifier(cfg)
+            try:
+                notifier.send(format_alerts(fresh))
+                mark_sent(store, fresh, a.generated_at)
+            except Exception as exc:  # delivery failure must not stop monitoring, and is not marked as sent
+                console.print(f"[red]Alert delivery failed: {escape(str(exc))}[/red]")
+        elif not quiet:
+            console.print("[dim]No new alerts.[/dim]")
+    return md
+
+
+def _notifier(cfg):
+    from portfolio_agent.alerts import TelegramNotifier, TerminalNotifier
+    from portfolio_agent.config import Secrets
+
+    if cfg.alerts.channel == "telegram":
+        s = Secrets()
+        if s.telegram_bot_token and s.telegram_chat_id:
+            return TelegramNotifier(s.telegram_bot_token.get_secret_value(), s.telegram_chat_id.get_secret_value())
+        console.print("[yellow]Telegram selected but TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID are not set: "
+                      "printing alerts in the terminal instead.[/yellow]")
+    return TerminalNotifier(console)
 
 
 @app.command()
-def watch() -> None:
-    """Run scheduled monitoring and alerts (Phase 5)."""
-    _not_yet(5)
+def briefing(
+    weekly: Annotated[bool, typer.Option("--weekly", help="Weekly review: adds 1-week moves and risk")] = False,
+    save: Annotated[bool, typer.Option("--save/--no-save", help="Write the Markdown file to alerts.report_dir")] = True,
+    send: Annotated[bool, typer.Option("--send", help="Also send any new alerts")] = False,
+    config: ConfigOpt = Path("config.yaml"),
+    refresh: RefreshOpt = False,
+) -> None:
+    """Daily (or weekly) Markdown briefing: portfolio, markets, recommendations, flags, data issues."""
+    cfg = load_config(config)
+    with console.status("Building briefing…"):
+        md = _run_cycle(cfg, config, refresh, weekly, write_report=save, alert=send)
+    from rich.markdown import Markdown
+
+    console.print(Markdown(md))
+
+
+@app.command()
+def watch(
+    once: Annotated[bool, typer.Option("--once", help="Run a single check and exit (for cron or systemd)")] = False,
+    interval: Annotated[int | None, typer.Option("--interval", help="Minutes between checks")] = None,
+    config: ConfigOpt = Path("config.yaml"),
+) -> None:
+    """Check the portfolio on a schedule and alert on new rule flags. Ctrl+C to stop."""
+    import time
+
+    cfg = load_config(config)
+    minutes = interval or cfg.alerts.watch_interval_minutes
+    while True:
+        try:
+            _run_cycle(cfg, config, refresh=True, alert=True, quiet=not once)
+            console.print(f"[dim]{datetime.now(UTC):%Y-%m-%d %H:%M} UTC: check done.[/dim]")
+        except typer.Exit:
+            raise
+        except Exception as exc:  # keep the loop alive across network or data errors
+            console.print(f"[red]Check failed: {escape(type(exc).__name__)}: {escape(str(exc))}[/red]")
+            if once:
+                raise typer.Exit(1) from None
+        if once:
+            return
+        time.sleep(minutes * 60)
 
 
 if __name__ == "__main__":

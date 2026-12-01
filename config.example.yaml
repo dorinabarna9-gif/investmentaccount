@@ -50,7 +50,10 @@ tax:                            # flags only, never advice
   lookahead_days: 30
 
 alerts:
-  channel: telegram             # telegram | terminal
+  channel: telegram             # telegram | terminal (needs TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in .env)
+  cooldown_hours: 24            # don't repeat the same alert within this time
+  report_dir: reports           # Markdown briefings are written here
+  watch_interval_minutes: 60
 
 benchmark: "^GSPC"
 watchlist: []
