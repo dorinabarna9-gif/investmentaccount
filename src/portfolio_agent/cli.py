@@ -258,7 +258,7 @@ def _news_service(cfg, config: Path, refresh: bool):
 @app.command()
 def news(
     ticker: Annotated[str | None, typer.Argument(help="Ticker (default: every open position)")] = None,
-    summary: Annotated[bool, typer.Option("--summary", help="Summarise with Claude (needs ANTHROPIC_API_KEY)")] = False,
+    summary: Annotated[bool, typer.Option("--summary", help="Summarise with Claude (needs AGENT_ANTHROPIC_KEY or ANTHROPIC_API_KEY)")] = False,
     days: Annotated[int | None, typer.Option("--days", help="Look-back window in days")] = None,
     config: ConfigOpt = Path("config.yaml"),
     refresh: RefreshOpt = False,
@@ -288,7 +288,7 @@ def news(
     if summary:
         key = Secrets().anthropic_api_key
         if not key:
-            console.print("[red]--summary needs ANTHROPIC_API_KEY (add it to .env or the environment).[/red] "
+            console.print("[red]--summary needs AGENT_ANTHROPIC_KEY or ANTHROPIC_API_KEY (add it to .env or the environment).[/red] "
                           "Showing the filtered news without a summary.")
         else:
             llm = AnthropicLLM(key.get_secret_value(), cfg.llm.summary_model, cfg.llm.max_tokens)

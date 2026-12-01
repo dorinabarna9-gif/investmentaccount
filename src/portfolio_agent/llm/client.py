@@ -48,7 +48,7 @@ class AnthropicLLM:
                 messages=[{"role": "user", "content": user}], output_format=schema,
             )
         except a.AuthenticationError as exc:
-            raise LLMError("Anthropic rejected the API key (check ANTHROPIC_API_KEY in .env)") from exc
+            raise LLMError("Anthropic rejected the API key (check AGENT_ANTHROPIC_KEY / ANTHROPIC_API_KEY)") from exc
         except a.PermissionDeniedError as exc:
             raise LLMError("This API key lacks permission for the model; check billing and model access") from exc
         except a.NotFoundError as exc:
