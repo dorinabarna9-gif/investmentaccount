@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, Field, SecretStr
+from pydantic import AliasChoices, BaseModel, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from portfolio_agent.news.providers import DEFAULT_RSS_GENERAL, DEFAULT_RSS_PER_TICKER
@@ -18,7 +18,10 @@ class Secrets(BaseSettings):
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
-    anthropic_api_key: SecretStr | None = None
+    # ANTHROPIC_API_KEY, or AGENT_ANTHROPIC_KEY (the name used in cloud environments, where ANTHROPIC_API_KEY
+    # would collide with the session's own credentials).
+    anthropic_api_key: SecretStr | None = Field(
+        default=None, validation_alias=AliasChoices("anthropic_api_key", "agent_anthropic_key"))
     finnhub_api_key: SecretStr | None = None
     newsapi_key: SecretStr | None = None
     alphavantage_api_key: SecretStr | None = None
