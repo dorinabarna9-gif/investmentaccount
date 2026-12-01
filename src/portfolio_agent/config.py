@@ -25,6 +25,10 @@ class Secrets(BaseSettings):
     twelvedata_api_key: SecretStr | None = None
     telegram_bot_token: SecretStr | None = None
     telegram_chat_id: SecretStr | None = None
+    fred_api_key: SecretStr | None = None
+    fmp_api_key: SecretStr | None = None
+    # SEC EDGAR requires a declared identity: "name contact-email". Sent only to sec.gov.
+    sec_user_agent: SecretStr | None = None
 
 
 class PortfolioSource(BaseModel):
@@ -113,10 +117,15 @@ class LLMOptions(BaseModel):
     share_position_sizes: bool = False
 
 
+class ResearchOptions(BaseModel):
+    sources_path: str = "sources.yaml"  # the source registry
+
+
 class AppConfig(BaseModel):
     base_currency: str = "EUR"
     news: NewsOptions = Field(default_factory=NewsOptions)
     llm: LLMOptions = Field(default_factory=LLMOptions)
+    research: ResearchOptions = Field(default_factory=ResearchOptions)
     market_data: MarketDataOptions = Field(default_factory=MarketDataOptions)
     # Revolut ticker → provider symbol, e.g. {SAP: SAP.DE}. Pinned entries skip auto-resolution.
     symbols: dict[str, str] = Field(default_factory=dict)

@@ -144,6 +144,28 @@ No price move, indicator or threshold decides an action. The flow is:
 
 **Evals.** `uv run pytest -m llm` runs three real-model cases on a fictional company: a scary but irrelevant headline must be called noise with a Hold, a genuine thesis break must be recognised, and a strong run with RSI 84 must not be trimmed. They cost a few cents and are excluded from the normal test run.
 
+## Research sources
+
+```bash
+uv run agent sources
+```
+
+```bash
+uv run agent filings NVDA
+```
+
+- **`sources.yaml` is the source registry.** Each source has a type, a reliability tier (1 = primary filings and official data, 2 = data vendors and major news, 3 = commentary and aggregators), a rate limit and a cache lifetime. Domain tiers for news publishers live there too. Adding or re-tiering a source is a config edit.
+- **All collectors share one polite HTTP layer.** It enforces each source's rate limit, caches responses in `data/agent.db` (filed documents permanently) and falls back to the last cached copy, marked stale, if a source fails. It never fetches paywalled or login pages.
+- **SEC EDGAR (tier 1).** It reads:
+  - the filing index;
+  - 8-K events with their item codes, including the text of material items (officer changes, restatements, restructurings, impairments, auditor changes);
+  - the earnings-release exhibit when it is newer than the latest 10-Q;
+  - XBRL financial facts from 10-K and 10-Q filings, naming the XBRL concept behind each balance-sheet figure;
+  - Form 4 insider trades, with open-market purchases and sales only and planned (Rule 10b5-1) sales separated from discretionary ones.
+
+  SEC requires a declared identity on every request: set `SEC_USER_AGENT="portfolio-agent you@example.com"` in `.env`. It is sent only to sec.gov. Without it, filings are skipped and reviews say so.
+- **In reviews,** filings arrive as `F` evidence items. Every evidence item carries its tier, date and URL, and the reviewer is told to prefer lower tiers, name disagreements, and use 8-Ks to verify news claims.
+
 ## Briefings and alerts
 
 ```bash

@@ -356,6 +356,58 @@ def symbols(config: ConfigOpt = Path("config.yaml"), refresh: RefreshOpt = False
             console.print(f"[cyan]  {k}: {v}[/cyan]")
 
 
+def _research(cfg, store):
+    """Source registry plus the EDGAR collector (None when SEC_USER_AGENT is not set; the review says so)."""
+    from portfolio_agent.research.edgar import Edgar
+    from portfolio_agent.research.http import PoliteHttp
+    from portfolio_agent.research.registry import load_registry
+
+    registry = load_registry(cfg.research.sources_path)
+    ua = registry.setting("SEC_USER_AGENT") if "sec_edgar" in registry.sources else None
+    if not ua:
+        console.print("[yellow]SEC_USER_AGENT is not set in .env: primary filings (EDGAR) are skipped.[/yellow]")
+        return registry, None
+    return registry, Edgar(PoliteHttp(store, registry), ua)
+
+
+@app.command()
+def sources(config: ConfigOpt = Path("config.yaml")) -> None:
+    """Show the source registry: tiers, rate limits, and which sources are usable right now."""
+    from portfolio_agent.research.registry import load_registry
+
+    reg = load_registry(load_config(config).research.sources_path)
+    t = Table(title=f"Sources ({escape(str(load_config(config).research.sources_path))})")
+    for col in ("Source", "Type", "Tier", "Rate limit", "Cache", "Status"):
+        t.add_column(col)
+    for sid, s in reg.sources.items():
+        miss = reg.missing(sid)
+        t.add_row(sid, s.type, str(s.tier), f"{s.rate_limit_per_sec:g}/s", f"{s.cache_ttl_hours:g} h",
+                  "[green]ready[/green]" if not miss else f"[yellow]needs {', '.join(miss)} in .env[/yellow]")
+    console.print(t)
+    console.print(f"[dim]{len(reg.publishers)} publisher domains tiered; {len(reg.ir_pages)} IR pages.[/dim]")
+
+
+@app.command()
+def filings(ticker: str, config: ConfigOpt = Path("config.yaml"),
+            docs: Annotated[bool, typer.Option("--docs/--no-docs", help="Read material 8-K texts")] = True) -> None:
+    """Primary-source evidence from SEC EDGAR for one US company (no Claude call, no cost)."""
+    from portfolio_agent.cache import Store
+    from portfolio_agent.research.edgar_evidence import edgar_evidence
+
+    cfg = load_config(config)
+    _, edgar = _research(cfg, Store(cfg.market_data.db_path))
+    if edgar is None:
+        raise typer.Exit(1)
+    with console.status(f"Reading SEC filings for {ticker.upper()}…"):
+        items, gaps = edgar_evidence(edgar, ticker.upper(), read_docs=docs)
+    for e in items:
+        console.print(f"[bold]{e.id}[/bold] [dim]tier {e.tier} · {escape(e.source)} · {e.as_of}"
+                      + (f" · {escape(e.url)}" if e.url else "") + "[/dim]")
+        console.print(f"  {escape(e.text[:1200])}")
+    for g in gaps:
+        console.print(f"[yellow]gap: {escape(g)}[/yellow]")
+
+
 def _review_llm(cfg):
     from portfolio_agent.config import Secrets
     from portfolio_agent.llm import AnthropicLLM
@@ -391,6 +443,7 @@ def _reviews(recs, a, cfg, config: Path, provider, refresh: bool, which: set[str
         console.print("[yellow]Thesis reviews need ANTHROPIC_API_KEY; showing flags only.[/yellow]")
         return recs
     store = Store(cfg.market_data.db_path)
+    registry, edgar = _research(cfg, store)
     out, tin, tout = [], 0, 0
     for r in recs:
         if r.ticker not in which:
@@ -399,7 +452,7 @@ def _reviews(recs, a, cfg, config: Path, provider, refresh: bool, which: set[str
         news = _holding_news(cfg, config, refresh, r.ticker, r.facts.symbol, r.facts.name)
         with console.status(f"Reviewing {r.ticker} with {cfg.llm.review_model}… (this can take a few minutes)"):
             try:
-                r2, res = review_holding(r, a, cfg, provider, store, llm, news)
+                r2, res = review_holding(r, a, cfg, provider, store, llm, news, edgar=edgar, registry=registry)
                 tin, tout = tin + res.input_tokens, tout + res.output_tokens
                 out.append(r2)
             except LLMError as exc:

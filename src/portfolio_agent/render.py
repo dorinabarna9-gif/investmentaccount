@@ -357,7 +357,10 @@ def render_review(console: Console, r: Any) -> None:
     if src:
         console.print("\n[dim]Sources cited:[/dim]")
         for e in src:
-            console.print(escape(f"  [{e['id']}] {e['source']}, {e['as_of']}: {e['text'][:150]}"), style="dim")
+            tier = e.get("tier")
+            label = {0: "your settings", 1: "tier 1", 2: "tier 2", 3: "tier 3"}.get(tier, "")
+            console.print(escape(f"  [{e['id']}] {label} · {e['source']}, {e['as_of']}: {e['text'][:150]}"
+                                 + (f" ({e['url']})" if e.get("url") else "")), style="dim")
 
 
 def render_recommendations(console: Console, recs: list[Any], issues: list[str]) -> None:

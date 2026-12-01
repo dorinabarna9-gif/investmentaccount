@@ -33,8 +33,14 @@ def previous_call(store: Store, ticker: str) -> dict | None:
     return None
 
 
+def is_sec_filer(symbol: str | None, is_etf: bool) -> bool:
+    """US listings (no exchange suffix like .DE) of operating companies file with the SEC; ETFs don't."""
+    return bool(symbol) and not is_etf and "." not in symbol
+
+
 def review_holding(rec: Recommendation, a: Assessment, cfg: AppConfig, provider: MarketDataProvider, store: Store,
-                   llm: LLM, news: NewsBundle | None, now: datetime | None = None) -> tuple[Recommendation, ReviewResult]:
+                   llm: LLM, news: NewsBundle | None, now: datetime | None = None, edgar=None,
+                   registry=None) -> tuple[Recommendation, ReviewResult]:
     now = now or datetime.now(UTC)
     f = rec.facts
     prof = a.profiles.get(f.ticker)
@@ -53,8 +59,17 @@ def review_holding(rec: Recommendation, a: Assessment, cfg: AppConfig, provider:
             except DataUnavailable as exc:
                 gaps.append(f"financial statements unavailable: {exc}")
     evidence, ev_gaps = build_evidence(f, rec.flags, hist, long_hist, prof, fin, news,
-                                       share_weight=cfg.llm.share_position_sizes)
+                                       share_weight=cfg.llm.share_position_sizes,
+                                       publisher_tier=registry.publisher_tier if registry else None)
     gaps += ev_gaps
+    if edgar is not None and is_sec_filer(f.symbol, f.is_etf):
+        from portfolio_agent.research.edgar_evidence import edgar_evidence
+
+        f_items, f_gaps = edgar_evidence(edgar, f.symbol, now.date())
+        evidence = f_items + evidence
+        gaps += f_gaps
+    elif not f.is_etf:
+        gaps.append("no primary filings collected (not an SEC filer, or EDGAR not configured)")
     if f.is_etf:
         gaps.append("ETF: no look-through to its holdings; judge the fund's theme, cost and role in the portfolio")
     current = thesis_store.current(store, f.ticker)

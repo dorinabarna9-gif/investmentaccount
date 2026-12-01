@@ -1,0 +1,83 @@
+# Source registry. Adding or re-tiering a source is a config change, not a code change.
+# tier: 1 = primary filings and official data, 2 = reputable data vendors and major news,
+#       3 = commentary and aggregators. Lower wins when sources conflict.
+# rate_limit_per_sec: the agent never exceeds it. cache_ttl_hours: how long a response is reused.
+# key_env / needs: what must be set in .env for the source to be used; it is skipped (and reported) otherwise.
+
+sources:
+  sec_edgar:
+    type: filings
+    tier: 1
+    base_url: https://data.sec.gov
+    rate_limit_per_sec: 4          # SEC fair access allows 10/s; we stay well below
+    cache_ttl_hours: 12            # filing index and XBRL facts; filed documents are cached for good
+    needs: [SEC_USER_AGENT]        # "name contact-email", declared in every request as SEC requires
+    terms: "SEC fair-access policy: declared User-Agent, max 10 requests/second, no bulk crawling"
+  yfinance:
+    type: market_data
+    tier: 2
+    rate_limit_per_sec: 1
+    cache_ttl_hours: 0.5
+    terms: "Unofficial Yahoo Finance access; personal use"
+  fmp:
+    type: fundamentals
+    tier: 2
+    base_url: https://financialmodelingprep.com/stable
+    key_env: FMP_API_KEY
+    rate_limit_per_sec: 1
+    daily_limit: 250
+    cache_ttl_hours: 24
+  finnhub:
+    type: fundamentals_news
+    tier: 2
+    base_url: https://finnhub.io/api/v1
+    key_env: FINNHUB_API_KEY
+    rate_limit_per_sec: 1
+    cache_ttl_hours: 6
+  fred:
+    type: macro
+    tier: 1
+    base_url: https://api.stlouisfed.org/fred
+    key_env: FRED_API_KEY
+    rate_limit_per_sec: 2
+    cache_ttl_hours: 24
+  ecb:
+    type: macro
+    tier: 1
+    base_url: https://data-api.ecb.europa.eu/service
+    rate_limit_per_sec: 1
+    cache_ttl_hours: 24
+  web:
+    type: web_search
+    tier: 3                        # default; a result's domain tier from `publishers` wins
+    terms: "Public pages only: no paywalled or login-protected content"
+
+# News and web publishers by domain. Company releases are primary sources for what the company says.
+publishers:
+  sec.gov: 1
+  businesswire.com: 1
+  prnewswire.com: 1
+  globenewswire.com: 1
+  federalreserve.gov: 1
+  ecb.europa.eu: 1
+  reuters.com: 2
+  bloomberg.com: 2
+  ft.com: 2
+  wsj.com: 2
+  cnbc.com: 2
+  apnews.com: 2
+  bbc.co.uk: 2
+  economist.com: 2
+  barrons.com: 2
+  nasdaq.com: 3
+  seekingalpha.com: 3
+  fool.com: 3
+  zacks.com: 3
+  investing.com: 3
+  benzinga.com: 3
+  marketwatch.com: 3
+  yahoo.com: 3
+
+# Investor-relations pages for holdings that do not file with the SEC (fetched via web fetch in research).
+ir_pages: {}
+#  ASML: https://www.asml.com/en/investors

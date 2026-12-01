@@ -6,6 +6,7 @@ Prefixes tell the reviewer (and the validator) what kind of evidence it is:
   E  analyst estimates (opinions, labelled as such)
   N  news (untrusted third-party text)
   M  your own mandate and guardrail flags
+  F  primary filings (SEC EDGAR, tier 1)
 
 All arithmetic is done here, in code; the model only reads the results.
 """
@@ -30,10 +31,13 @@ DCF_YEARS = 10
 @dataclass
 class Evidence:
     id: str
-    kind: str        # P, D, E, N, M
+    kind: str        # P, D, E, N, M, F
     source: str
-    as_of: str
+    as_of: str       # publication / period date of the information
     text: str
+    tier: int = 3    # 1 primary/official, 2 vendor/major news, 3 commentary; 0 = your own settings
+    url: str = ""
+    retrieved: str = ""
 
 
 def _big(v: float) -> str:
@@ -95,19 +99,23 @@ def _price_at(close: pd.Series, when: pd.Timestamp) -> float | None:
     return float(before.iloc[-1])
 
 
+_DEFAULT_TIER = {"P": 2, "D": 2, "E": 2, "N": 3, "M": 0, "F": 1}
+
+
 class _Pack:
     def __init__(self) -> None:
         self.items: list[Evidence] = []
         self._n: dict[str, int] = {}
 
-    def add(self, kind: str, source: str, as_of: str, text: str) -> None:
+    def add(self, kind: str, source: str, as_of: str, text: str, tier: int | None = None, url: str = "") -> None:
         self._n[kind] = self._n.get(kind, 0) + 1
-        self.items.append(Evidence(f"{kind}{self._n[kind]}", kind, source, as_of, text))
+        self.items.append(Evidence(f"{kind}{self._n[kind]}", kind, source, as_of, text,
+                                   _DEFAULT_TIER[kind] if tier is None else tier, url))
 
 
 def build_evidence(f: PositionFacts, flags: list[Flag], history: PriceHistory | None, long_history: PriceHistory | None,
                    profile: Profile | None, fin: Financials | None, news: NewsBundle | None,
-                   share_weight: bool = False) -> tuple[list[Evidence], list[str]]:
+                   share_weight: bool = False, publisher_tier=None) -> tuple[list[Evidence], list[str]]:
     """Return (evidence items, data limitations). Nothing about amounts or your cost basis is included."""
     pk, gaps = _Pack(), []
 
@@ -253,7 +261,8 @@ def build_evidence(f: PositionFacts, flags: list[Flag], history: PriceHistory | 
         gaps.append("no company profile (provider rate-limited or unavailable)")
 
     for n in (news.items if news else []):
-        pk.items.append(Evidence(n.id, "N", n.source, f"{n.published_at:%Y-%m-%d}", n.text[:600]))
+        tier = publisher_tier(n.url) if publisher_tier else 3
+        pk.items.append(Evidence(n.id, "N", n.source, f"{n.published_at:%Y-%m-%d}", n.text[:600], tier, n.url))
     if not news or not news.items:
         gaps.append("no recent company news found")
 
