@@ -356,20 +356,74 @@ def symbols(config: ConfigOpt = Path("config.yaml"), refresh: RefreshOpt = False
             console.print(f"[cyan]  {k}: {v}[/cyan]")
 
 
+def _review_llm(cfg):
+    from portfolio_agent.config import Secrets
+    from portfolio_agent.llm import AnthropicLLM
+
+    key = Secrets().anthropic_api_key
+    if not key:
+        return None
+    return AnthropicLLM(key.get_secret_value(), cfg.llm.review_model, cfg.llm.review_max_tokens,
+                        effort=cfg.llm.review_effort, fallbacks=True)
+
+
+def _holding_news(cfg, config: Path, refresh: bool, ticker: str, symbol: str | None, name: str | None):
+    if not symbol:
+        return None
+    try:
+        return _news_service(cfg, config, refresh).collect(ticker, symbol.replace("-", "."), name,
+                                                           max(cfg.news.lookback_days, 30), 12)
+    except Exception as exc:  # news is evidence, not a precondition
+        console.print(f"[dim]{escape(ticker)}: news unavailable ({escape(str(exc)[:80])})[/dim]")
+        return None
+
+
+def _reviews(recs, a, cfg, config: Path, provider, refresh: bool, which: set[str]):
+    """Run thesis reviews for the tickers in `which`; returns updated recommendations."""
+    from portfolio_agent.cache import Store
+    from portfolio_agent.llm import LLMError
+    from portfolio_agent.reco.service import review_holding
+
+    if not which:
+        return recs
+    llm = _review_llm(cfg)
+    if llm is None:
+        console.print("[yellow]Thesis reviews need ANTHROPIC_API_KEY; showing flags only.[/yellow]")
+        return recs
+    store = Store(cfg.market_data.db_path)
+    out, tin, tout = [], 0, 0
+    for r in recs:
+        if r.ticker not in which:
+            out.append(r)
+            continue
+        news = _holding_news(cfg, config, refresh, r.ticker, r.facts.symbol, r.facts.name)
+        with console.status(f"Reviewing {r.ticker} with {cfg.llm.review_model}… (this can take a few minutes)"):
+            try:
+                r2, res = review_holding(r, a, cfg, provider, store, llm, news)
+                tin, tout = tin + res.input_tokens, tout + res.output_tokens
+                out.append(r2)
+            except LLMError as exc:
+                console.print(f"[red]{escape(r.ticker)}: review failed: {escape(str(exc))}[/red]")
+                out.append(r)
+    if tin:
+        console.print(f"[dim]Claude usage: {tin:,} input + {tout:,} output tokens ({cfg.llm.review_model}).[/dim]")
+    return out
+
+
 @app.command()
 def recommend(
-    ticker: Annotated[str | None, typer.Argument(help="Only this holding (default: every open position)")] = None,
-    news_tone: Annotated[bool, typer.Option("--news", help="Add the cited Claude news tone as a small input "
-                                                           "(needs ANTHROPIC_API_KEY)")] = False,
+    ticker: Annotated[str | None, typer.Argument(help="Review only this holding")] = None,
+    review: Annotated[str, typer.Option("--review", help="Which holdings get a thesis review: flagged | all | none")]
+    = "flagged",
     log: Annotated[bool, typer.Option("--log/--no-log", help="Store the result in recommendations_log")] = True,
     config: ConfigOpt = Path("config.yaml"),
     refresh: RefreshOpt = False,
 ) -> None:
-    """Buy more / Hold / Trim / Sell per holding from your risk rules, with the numbers behind each call."""
+    """Thesis-based recommendations. Flags (mandate, concentration, large drawdown) trigger a review; only the
+    review decides Buy more / Hold / Trim / Sell."""
     from portfolio_agent.assessment import assess
     from portfolio_agent.cache import Store
-    from portfolio_agent.reco import build_facts, log_recommendations
-    from portfolio_agent.reco import recommend as run_engine
+    from portfolio_agent.reco import assess_position, build_facts, log_recommendations
     from portfolio_agent.render import render_recommendations
 
     cfg = load_config(config)
@@ -377,46 +431,56 @@ def recommend(
     provider = _provider(config, refresh)
     with console.status("Fetching market data…"):
         a = assess(pf, cfg, provider, include_macro=False)
-    sentiment = _news_sentiment(cfg, config, provider, a, refresh, ticker) if news_tone else {}
-    facts = build_facts(a, pf, cfg, sentiment)
+    recs = [assess_position(f, cfg, a.generated_at) for f in build_facts(a, pf, cfg)]
     if ticker:
-        facts = [f for f in facts if f.ticker == ticker.upper()]
-        if not facts:
-            console.print(f"[red]{escape(ticker.upper())} is not an open position with usable data.[/red]")
+        recs = [r for r in recs if r.ticker == ticker.upper()]
+        if not recs:
+            console.print(f"[red]{escape(ticker.upper())} is not an open position.[/red]")
             raise typer.Exit(1)
-    recs = [run_engine(f, cfg, a.generated_at) for f in facts]
+        which = {recs[0].ticker}
+    else:
+        which = {r.ticker for r in recs if review == "all" or (review == "flagged" and r.needs_review)}
+    recs = _reviews(recs, a, cfg, config, provider, refresh, which)
     render_recommendations(console, recs, a.issues)
     if log and recs:
         log_recommendations(Store(cfg.market_data.db_path), recs)
         console.print("[dim]Logged to recommendations_log (see `agent history`).[/dim]")
 
 
-def _news_sentiment(cfg, config: Path, provider, a, refresh: bool, only: str | None) -> dict[str, str]:
-    from portfolio_agent.config import Secrets
-    from portfolio_agent.llm import AnthropicLLM, LLMError
-    from portfolio_agent.llm.summarize import summarize_news
+@app.command()
+def thesis(
+    ticker: str,
+    confirm: Annotated[bool, typer.Option("--confirm", help="Mark the latest version as confirmed by you")] = False,
+    config: ConfigOpt = Path("config.yaml"),
+) -> None:
+    """Show a holding's investment thesis and its version history."""
+    from portfolio_agent.cache import Store
+    from portfolio_agent.reco import thesis as ts
 
-    key = Secrets().anthropic_api_key
-    if not key:
-        console.print("[yellow]--news needs ANTHROPIC_API_KEY; continuing without news tone.[/yellow]")
-        return {}
-    llm = AnthropicLLM(key.get_secret_value(), cfg.llm.summary_model, cfg.llm.max_tokens)
-    service = _news_service(cfg, config, refresh)
-    out: dict[str, str] = {}
-    for t, prof in a.profiles.items():
-        res = a.resolutions.get(t)
-        if (only and t != only.upper()) or not res or not res.symbol or prof.quote_type == "ETF":
-            continue
-        with console.status(f"News tone for {t}…"):
-            bundle = service.collect(t, res.symbol.replace("-", "."), prof.name, cfg.news.lookback_days,
-                                     cfg.news.max_items_per_ticker)
-            try:
-                s = summarize_news(llm, bundle).sentiment if bundle.items else "insufficient_data"
-            except LLMError as exc:
-                console.print(f"[red]{escape(t)}: news tone failed: {escape(str(exc))}[/red]")
-                continue
-        out[t] = s
-    return out
+    store = Store(load_config(config).market_data.db_path)
+    if confirm:
+        v = ts.confirm(store, ticker)
+        console.print(f"Confirmed v{v.version}." if v else "No thesis on file yet. Run `agent recommend TICKER`.")
+    versions = ts.history(store, ticker)
+    if not versions:
+        console.print("No thesis on file yet. Run `agent recommend TICKER` to have one drafted.")
+        return
+    cur = versions[-1]
+    th = cur.thesis
+    console.print(f"[bold]{escape(ticker.upper())}[/bold] thesis v{cur.version} ({cur.status}, by {cur.author}, "
+                  f"{cur.created_at:%Y-%m-%d})")
+    console.print(escape(th.why_own))
+    console.print("[bold]Must remain true[/bold]")
+    for x in th.must_remain_true:
+        console.print(f"  • {escape(x)}")
+    console.print("[bold]Would prove it wrong[/bold]")
+    for x in th.would_prove_wrong:
+        console.print(f"  • {escape(x)}")
+    console.print(f"Horizon: {escape(th.horizon)}")
+    if len(versions) > 1:
+        console.print("[dim]History:[/dim]")
+        for v in versions:
+            console.print(f"[dim]  v{v.version} {v.created_at:%Y-%m-%d} {v.status} by {v.author}: {escape(v.reason)}[/dim]")
 
 
 @app.command()
@@ -438,23 +502,25 @@ def history(
         t.add_column(col)
     for r in rows:
         t.add_row(r["generated_at"][:16].replace("T", " "), r["ticker"], r["action"], r["confidence"],
-                  "n/a" if r["price"] is None else f"{r['price']:,.2f}", escape((r["reasons"] or [""])[0]))
+                  "n/a" if r["price"] is None else f"{r['price']:,.2f}", escape(r.get("summary", "")[:120]))
     console.print(t)
 
 
 def _run_cycle(cfg, config: Path, refresh: bool, weekly: bool = False, write_report: bool = False,
-               alert: bool = False, quiet: bool = False) -> str:
+               alert: bool = False, quiet: bool = False, review_flagged: bool = False) -> str:
     """One assess → recommend → (report) → (alert) pass. Returns the Markdown briefing."""
     from portfolio_agent.alerts import build_briefing
     from portfolio_agent.alerts.notify import format_alerts, mark_sent, new_alerts, select_alerts
     from portfolio_agent.assessment import assess
     from portfolio_agent.cache import Store
-    from portfolio_agent.reco import build_facts, log_recommendations
-    from portfolio_agent.reco import recommend as run_engine
+    from portfolio_agent.reco import assess_position, build_facts, log_recommendations
 
     pf = _load(None, None, config)
-    a = assess(pf, cfg, _provider(config, refresh), include_macro=True)
-    recs = [run_engine(f, cfg, a.generated_at) for f in build_facts(a, pf, cfg)]
+    provider = _provider(config, refresh)
+    a = assess(pf, cfg, provider, include_macro=True)
+    recs = [assess_position(f, cfg, a.generated_at) for f in build_facts(a, pf, cfg)]
+    if review_flagged:
+        recs = _reviews(recs, a, cfg, config, provider, refresh, {r.ticker for r in recs if r.needs_review})
     store = Store(cfg.market_data.db_path)
     log_recommendations(store, recs)
     md = build_briefing(a, recs, weekly)
@@ -496,13 +562,14 @@ def briefing(
     weekly: Annotated[bool, typer.Option("--weekly", help="Weekly review: adds 1-week moves and risk")] = False,
     save: Annotated[bool, typer.Option("--save/--no-save", help="Write the Markdown file to alerts.report_dir")] = True,
     send: Annotated[bool, typer.Option("--send", help="Also send any new alerts")] = False,
+    review: Annotated[bool, typer.Option("--review/--no-review", help="Run thesis reviews for flagged holdings "
+                                                                      "(uses Claude)")] = False,
     config: ConfigOpt = Path("config.yaml"),
     refresh: RefreshOpt = False,
 ) -> None:
-    """Daily (or weekly) Markdown briefing: portfolio, markets, recommendations, flags, data issues."""
+    """Daily (or weekly) Markdown briefing: portfolio, markets, decisions, flags, data issues."""
     cfg = load_config(config)
-    with console.status("Building briefing…"):
-        md = _run_cycle(cfg, config, refresh, weekly, write_report=save, alert=send)
+    md = _run_cycle(cfg, config, refresh, weekly, write_report=save, alert=send, review_flagged=review)
     from rich.markdown import Markdown
 
     console.print(Markdown(md))

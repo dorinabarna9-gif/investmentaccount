@@ -20,7 +20,7 @@ from typing import TypeVar
 
 import pandas as pd
 
-from portfolio_agent.providers.base import DataUnavailable, MarketDataProvider, PriceHistory, Profile
+from portfolio_agent.providers.base import DataUnavailable, Financials, MarketDataProvider, PriceHistory, Profile
 
 T = TypeVar("T")
 
@@ -101,6 +101,18 @@ def _profile_from_json(s: str) -> Profile:
     return Profile(**d)
 
 
+def _financials_to_json(f: Financials) -> str:
+    d = asdict(f)
+    d["fetched_at"] = f.fetched_at.isoformat()
+    return json.dumps(d, default=str)
+
+
+def _financials_from_json(s: str) -> Financials:
+    d = json.loads(s)
+    d["fetched_at"] = datetime.fromisoformat(d["fetched_at"])
+    return Financials(**d)
+
+
 class CachedProvider:
     """Wraps a provider with TTL caching and stale fallback. It is a MarketDataProvider itself."""
 
@@ -143,3 +155,10 @@ class CachedProvider:
     def profile(self, symbol: str) -> Profile:
         return self._cached("profile", symbol, "", self.profile_ttl,
                             lambda: self.inner.profile(symbol), _profile_to_json, _profile_from_json)
+
+    def financials(self, symbol: str) -> Financials:
+        fetch = getattr(self.inner, "financials", None)
+        if fetch is None:
+            raise DataUnavailable(f"{self.inner.name} has no financial statements")
+        return self._cached("financials", symbol, "", self.profile_ttl, lambda: fetch(symbol),
+                            _financials_to_json, _financials_from_json)

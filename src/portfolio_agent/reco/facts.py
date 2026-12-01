@@ -12,8 +12,7 @@ from portfolio_agent.portfolio.tax import tax_flags
 from portfolio_agent.reco.engine import PositionFacts
 
 
-def build_facts(a: Assessment, pf: Portfolio, cfg: AppConfig,
-                sentiment: dict[str, str] | None = None) -> list[PositionFacts]:
+def build_facts(a: Assessment, pf: Portfolio, cfg: AppConfig) -> list[PositionFacts]:
     tax = tax_flags(pf, a.generated_at, tuple(cfg.tax.holding_period_thresholds_days), cfg.tax.lookahead_days)
     out = []
     for v in a.valuation.positions:
@@ -29,18 +28,19 @@ def build_facts(a: Assessment, pf: Portfolio, cfg: AppConfig,
         stale = any(f"{t}:" in i and "stale" in i for i in a.issues) or (h is not None and h.stale)
         price = float(v.price_local) if v.price_local is not None else None
         out.append(PositionFacts(
-            ticker=t, symbol=a.resolutions[t].symbol if t in a.resolutions else None, is_etf=is_etf, sector=sector,
+            ticker=t, symbol=a.resolutions[t].symbol if t in a.resolutions else None,
+            name=prof.name if prof else None, is_etf=is_etf, sector=sector, currency=v.currency,
             weight=float(v.weight) if v.weight is not None else None,
             sector_weight=a.allocation["sector"].get(sector) if sector else None,
             pnl_vs_cost=(float(v.unrealised_pnl_local / v.cost_basis_local)
                          if v.unrealised_pnl_local is not None and v.cost_basis_local > 0 else None),
             from_20d_high=(price / hi20 - 1) if price is not None and hi20 else None,
+            from_52w_high=tech.pct_from_52w_high if tech else None, ret_1y=tech.ret_1y if tech else None,
             last_move=tech.change_1d if tech else None, volume_ratio=tech.volume_vs_20d if tech else None,
             rsi14=tech.rsi14 if tech else None, trend=tech.trend if tech and tech.sma50 else None,
             ret_3m=tech.ret_3m if tech else None, price=price,
             price_as_of=v.price_as_of.date() if v.price_as_of else None, price_stale=price is None or stale,
             next_earnings=date.fromisoformat(nxt) if nxt else None,
-            news_sentiment=(sentiment or {}).get(t),
             tax_notes=[f.detail for f in tax if f.ticker == t],
         ))
     return out

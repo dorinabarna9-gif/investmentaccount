@@ -49,14 +49,29 @@ def build_briefing(a: Assessment, recs: list[Recommendation], weekly: bool = Fal
         L.append(row + f"{_pct(vs)} |")
     L.append("")
 
-    L += ["## Recommendations", "", "| Ticker | Action | Confidence | Reasons |", "|---|---|---|---|"]
-    for r in sorted(recs, key=lambda r: (["Sell", "Trim", "Buy more", "Hold"].index(r.action), r.ticker)):
-        L.append(f"| {r.ticker} | {r.action} | {r.confidence} | {'; '.join(r.reasons[:3]).replace('|', '/')} |")
-    L.append("")
+    reviewed = [r for r in recs if r.action]
+    acting = [r for r in reviewed if r.action != "Hold"]
+    L += ["## Decisions", ""]
+    if not acting:
+        L += ["No action needed." + (" Reviewed holdings: " + ", ".join(f"{r.ticker} (Hold, thesis "
+              f"{r.review['thesis_status']})" for r in reviewed if r.review) + "." if reviewed else ""), ""]
+    for r in acting:
+        rv = r.review
+        L += [f"### {r.ticker}: {r.action} ({r.confidence} confidence, thesis {rv['thesis_status']})", "",
+              f"- Why: {rv['action_rationale']['text']} [{', '.join(rv['action_rationale']['cites'])}]",
+              f"- Counter-argument: {rv['counter_argument']['text']}",
+              f"- Sizing: {rv['sizing_logic']}", ""]
+    holds = [r for r in reviewed if r.action == "Hold"]
+    if holds:
+        L += ["### Holds", ""] + [f"- **{r.ticker}** (thesis {r.review['thesis_status'] if r.review else 'n/a'}): "
+                                  f"{r.summary}" for r in holds] + [""]
 
-    flagged = [(r.ticker, f) for r in recs for f in r.flags if f.severity != "info"]
+    flagged = [r for r in recs if r.needs_review and not r.action]
     if flagged:
-        L += ["## Needs attention", ""] + [f"- **{t}** [{f.severity}] {f.detail}" for t, f in flagged] + [""]
+        L += ["## Flagged for review (not yet reviewed)", ""] + [f"- **{r.ticker}**: {r.summary}" for r in flagged] + [""]
+    notes = [(r.ticker, n) for r in recs for n in r.notes]
+    if notes:
+        L += ["## Guardrail notes (not triggers)", ""] + [f"- {t}: {n}" for t, n in notes] + [""]
 
     tax = [(r.ticker, n) for r in recs for n in r.facts.tax_notes]
     if tax:

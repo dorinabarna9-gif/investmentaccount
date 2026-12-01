@@ -95,6 +95,8 @@ def backtest(store: Store, horizons: tuple[int, ...] = (5, 20, 60), benchmark: s
     skipped: dict[str, int] = {}
     seen: set[tuple[str, str]] = set()
     for ts, ticker, action, conf, payload in rows:
+        if action not in ("Buy more", "Hold", "Trim", "Sell"):  # flagged/unreviewed rows carry no call
+            continue
         when = datetime.fromisoformat(ts)
         if (ticker, when.date().isoformat()) in seen:  # one per ticker per day: repeated runs aren't new evidence
             continue

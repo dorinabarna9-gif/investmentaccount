@@ -56,6 +56,24 @@ class Profile:
     stale: bool = False
 
 
+@dataclass
+class Financials:
+    """Reported financial statements (annual and quarterly) plus analyst estimate trends.
+
+    `annual` / `quarterly`: metric name → {period end (YYYY-MM-DD): value}. Values are in the
+    company's reporting currency. Estimates are analyst opinions and are labelled as such downstream.
+    """
+
+    symbol: str
+    source: str
+    fetched_at: datetime
+    currency: str | None = None
+    annual: dict[str, dict[str, float]] = field(default_factory=dict)
+    quarterly: dict[str, dict[str, float]] = field(default_factory=dict)
+    estimates: dict[str, Any] = field(default_factory=dict)
+    stale: bool = False
+
+
 class MarketDataProvider(Protocol):
     name: str
 

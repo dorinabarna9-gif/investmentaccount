@@ -1,6 +1,7 @@
 """Alerts: pick what is worth interrupting for, skip repeats, deliver by Telegram or terminal.
 
-An alert is a rule flag of severity alert/warn (plus big moves). The same alert is not re-sent within
+An alert is a review flag (a holding needs a thesis review) or a validated review that suggests acting.
+Price moves alone do not alert. The same alert is not re-sent within
 `cooldown_hours`, tracked in the `alerts_sent` table. Telegram needs TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID;
 the message carries only tickers and rule text (no quantities or values).
 """
@@ -79,8 +80,11 @@ def select_alerts(recs: list[Recommendation]) -> list[Alert]:
     out = []
     for r in recs:
         for f in r.flags:
-            if f.severity in ("alert", "warn") or f.rule == "big_move":
-                out.append(Alert(r.ticker, f.rule, f.severity, f"{r.ticker}: {f.detail}"))
+            if f.kind == "review":
+                out.append(Alert(r.ticker, f.rule, "review", f"{r.ticker}: review needed: {f.detail}"))
+        if r.action in ("Buy more", "Trim", "Sell") and r.review and not r.review.get("fell_back_to_hold"):
+            out.append(Alert(r.ticker, f"call_{r.action}", "call", f"{r.ticker}: thesis review suggests {r.action} "
+                             f"({r.confidence} confidence): {r.summary[:200]}"))
     return out
 
 
@@ -104,5 +108,5 @@ def mark_sent(store: Store, alerts: list[Alert], now: datetime | None = None) ->
 
 def format_alerts(alerts: list[Alert]) -> str:
     lines = ["Portfolio alerts (advisory only, not advice):"]
-    lines += [f"{'🔴' if a.severity == 'alert' else '🟡' if a.severity == 'warn' else '•'} {a.text}" for a in alerts]
+    lines += [f"{'🔵' if a.severity == 'call' else '🟡' if a.severity == 'review' else '•'} {a.text}" for a in alerts]
     return "\n".join(lines)

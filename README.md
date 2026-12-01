@@ -11,7 +11,7 @@ A personal, **advisory-only** agent that monitors a Revolut stock portfolio, tra
 | 1 | Scaffold, config, Revolut CSV + YAML parsers, FIFO ledger, FX split, tax flags, `agent import` | ✅ done |
 | 2 | Market data (yfinance behind provider interface), SQLite cache, risk metrics, `agent portfolio` / `analyze` / `symbols` | ✅ done |
 | 3 | News ingestion (Finnhub + RSS), dedupe and relevance filter, cited Claude summaries (`agent news`) | ✅ done, checked against the live API |
-| 4 | Recommendation engine, risk rules, `recommendations_log` (`agent recommend`, `agent history`) | ✅ done |
+| 4 | Thesis-based recommendations: review flags, evidence pack, Claude thesis review with policy checks, versioned theses, `recommendations_log` | ✅ redesigned (rules no longer decide) |
 | 5 | Scheduling (`agent watch`), Telegram alerts, daily and weekly Markdown reports (`agent briefing`) | ✅ done; Telegram delivery untested without a bot token |
 | 6 | Recommendation backtest (`agent backtest`) and read-only Streamlit dashboard (`agent dashboard`) | ✅ done |
 
@@ -96,27 +96,53 @@ uv run agent news --summary
 - Feeds change. A feed that returns nothing, or stale items, is reported rather than hidden. The MarketWatch feed was removed from the defaults because it stopped updating in 2025. Seeking Alpha's feed is for personal, non-commercial use.
 - Raw news is cached in `data/agent.db` (15 minutes by default) and falls back to the last cached copy, marked STALE, if a source fails.
 
-## Recommendations
+## Recommendations: thesis first, not rules
 
 ```bash
 uv run agent recommend
 ```
 
 ```bash
-uv run agent recommend NVDA --news
+uv run agent recommend NVDA
 ```
 
 ```bash
-uv run agent history
+uv run agent thesis NVDA
 ```
 
-- Each holding gets **Buy more / Hold / Trim / Sell** and a confidence level. The decision is deterministic and no model writes it: hard rules from your `risk:` and `profile:` config decide, and a small signal score (trend, RSI, 3-month return, optional news tone) only nudges a Hold.
-- **Rules that decide:** over the single-stock weight limit → Trim; ETF over `max_etf_weight` (if set) → Trim; at or below the stop-loss from cost → Sell; excluded ticker or sector → Sell. **Rules that warn:** sector over its limit, drawdown from cost or from the 20-day high, earnings within `earnings_warning_days`, big move, volume spike.
-- **Buy more** needs a score of at least 2, no warnings, no data gaps and a weight under half the limit. Weak signals alone can only reach a low-confidence Trim.
-- Every reason shows the number behind it. Missing or stale inputs are listed as gaps and lower the confidence. They are never filled in. Tax flags are shown as notes and never change the action.
-- `--news` adds the Phase 3 news tone (positive or negative adds or subtracts 0.5). It sends only company name, ticker and news text to Claude.
-- Each run is saved to `recommendations_log` in `data/agent.db` with the facts and flags behind it (`--no-log` to skip), ready for the Phase 6 backtest.
-- If one holding has no price, portfolio weights are unavailable for all holdings and the weight rules are skipped, with a gap shown. Pin the symbol under `symbols:` to fix it.
+No price move, indicator or threshold decides an action. The flow is:
+
+1. **Flags ask for a review; they never decide.** A holding is flagged when it is outside your mandate (`profile.excluded_*`), above your weight limit, in a sector above its limit, or more than `risk.review_drawdown_from_high` (default −25%) below its 52-week high. Drawdown versus *your purchase price* is shown in the P&L only: it says nothing about future returns, so it raises no flag and is never sent to the model.
+2. **Context is not a reason.** Trend, RSI, returns, last move, volume and earnings dates are passed to the review as price evidence (`P` items) to describe what happened.
+3. **The thesis review decides.** Claude (`llm.review_model`, default `claude-opus-5-5`) reads an evidence pack built in code:
+   - financial statements: revenue, margins, cash conversion, balance sheet, approximate ROIC, buybacks or dilution;
+   - valuation now and at past fiscal year-ends;
+   - a reverse DCF (the growth today's price implies, with the assumptions stated);
+   - analyst estimates where available;
+   - recent news.
+
+   It then judges the holding against its written thesis. The output covers:
+   - the thesis status, condition by condition, and what changed since the last call;
+   - for drawdowns, whether *the stock fell* or *the business got worse*;
+   - what is noise, the valuation view, the evidence for the call and the strongest counter-argument;
+   - risks, catalysts and what would change the view;
+   - action, confidence, horizon and sizing logic.
+4. **Code checks the answer before it's shown:**
+   - every claim cites evidence, and every number in it appears in that evidence;
+   - Trim or Sell needs an allowed reason (broken thesis, better use of capital, extreme valuation, fundamental or governance problem, your mandate, or a flagged concentration) and non-price evidence;
+   - an intact thesis with fair or attractive valuation can't end in Sell on market grounds;
+   - Buy more can't rest on momentum.
+
+   A failing answer is retried once. If it fails again, the result is Hold with low confidence and the failures are listed.
+5. **Guardrails are notes.** An overweight position gets a "consider trimming for concentration" note with the tradeoff (size vs conviction vs tax), not an automatic Trim. A mandate conflict is stated as your preference, not a market view.
+
+`--review flagged` (the default) reviews flagged holdings, `--review all` reviews every holding, and `--review none` shows flags only and costs nothing. A review costs roughly $0.10–0.20 in tokens.
+
+**Theses.** The first review of a holding drafts a thesis and stores it as `draft_unconfirmed`. Read it with `agent thesis TICKER` and confirm it with `--confirm`. Every later revision is stored as a new version with its reason, and each review is shown the previous call so it can say what changed.
+
+**Privacy.** The model sees market data, financial statements, news and your flags as text. It never sees amounts, quantities or your cost basis. Position weights are sent only if `llm.share_position_sizes: true`.
+
+**Evals.** `uv run pytest -m llm` runs three real-model cases on a fictional company: a scary but irrelevant headline must be called noise with a Hold, a genuine thesis break must be recognised, and a strong run with RSI 84 must not be trimmed. They cost a few cents and are excluded from the normal test run.
 
 ## Briefings and alerts
 
@@ -132,8 +158,8 @@ uv run agent briefing --weekly --send
 uv run agent watch --once
 ```
 
-- `briefing` writes `reports/daily-YYYY-MM-DD.md` (or `weekly-…`, which adds 1-week moves and risk metrics): portfolio totals, market snapshot, holdings, recommendations, items needing attention, tax-relevant notes and data issues. `--send` also sends new alerts.
-- **Alerts** are rule flags of alert or warn severity, plus big moves. The same alert isn't repeated within `alerts.cooldown_hours`, and an alert is only recorded as sent after delivery succeeds. Messages contain tickers and rule text only, never quantities or values.
+- `briefing` (add `--review` to run thesis reviews for flagged holdings) writes `reports/daily-YYYY-MM-DD.md` (or `weekly-…`, which adds 1-week moves and risk metrics): portfolio totals, market snapshot, holdings, recommendations, items needing attention, tax-relevant notes and data issues. `--send` also sends new alerts.
+- **Alerts** are review flags (a holding needs a thesis review) and validated reviews that suggest acting. Price moves alone do not alert. The same alert isn't repeated within `alerts.cooldown_hours`, and an alert is only recorded as sent after delivery succeeds. Messages contain tickers and rule text only, never quantities or values.
 - **Telegram:** create a bot with @BotFather, put `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` in `.env`. Without them (or with `alerts.channel: terminal`) alerts print in the terminal.
 - **Scheduling:** `agent watch` loops every `alerts.watch_interval_minutes` and survives network errors. For a managed schedule use cron or systemd with `--once`, for example `0 8 * * 1-5 cd /path && uv run agent briefing --send` and `0 9 * * 1 cd /path && uv run agent briefing --weekly --send`.
 
@@ -176,4 +202,4 @@ The parser and ledger tests use synthetic statements in `tests/fixtures/`. The s
 ## Privacy
 
 - Portfolio data stays on your machine. From Phase 2, data providers receive ticker symbols only, never quantities or values.
-- Claude receives only the company name, ticker and news text for summaries. Position sizes are never sent unless `llm.share_position_sizes` is turned on (used from Phase 4).
+- Claude receives the company name, ticker, news, market data and financial statements. It never receives amounts, quantities or your cost basis, and receives position weights only if `llm.share_position_sizes` is turned on.

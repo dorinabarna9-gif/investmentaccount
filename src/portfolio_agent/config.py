@@ -47,7 +47,8 @@ class RevolutOptions(BaseModel):
 
 
 class RiskRules(BaseModel):
-    """Defaults for an aggressive profile with a horizon under 2 years. All percentages are fractions (0.20 = 20%)."""
+    """Guardrails. They raise flags that trigger a thesis review; none of them decides an action on its own.
+    All percentages are fractions (0.20 = 20%)."""
 
     max_position_weight: float = 0.20  # single stocks only
     max_etf_weight: float | None = None  # ETFs: no cap by default (diversified funds)
@@ -55,15 +56,15 @@ class RiskRules(BaseModel):
     max_currency_weight: float = 0.70  # warning only
     intraday_move_alert: float = 0.05
     volume_spike_multiple: float = 2.0
-    review_drawdown_from_cost: float = -0.10
-    review_drawdown_from_20d_high: float = -0.10
-    stop_loss_from_cost: float = -0.20
+    # A drawdown this large from the 52-week high flags the holding for a thesis review. It never decides
+    # an action. Drawdown versus your own purchase price is display-only (it says nothing about the future).
+    review_drawdown_from_high: float = -0.25
     earnings_warning_days: int = 5
 
 
 class InvestorProfile(BaseModel):
     risk_tolerance: Literal["conservative", "balanced", "growth", "aggressive"] = "aggressive"
-    horizon: str = "<2y"
+    horizon: str = "3-5+ years"
     excluded_sectors: list[str] = Field(default_factory=list)
     excluded_tickers: list[str] = Field(default_factory=list)
 
@@ -103,7 +104,12 @@ class LLMOptions(BaseModel):
     # Bulk work (summarising news) uses a small model. The final assessment (Phase 4) can use a larger one.
     summary_model: str = "claude-haiku-5-5"
     max_tokens: int = 4000
-    # Position sizes and values are never sent to the model unless you turn this on (used from Phase 4).
+    # Thesis reviews (decisions). Opus with adaptive thinking; effort low|medium|high|xhigh|max.
+    review_model: str = "claude-opus-5-5"
+    review_effort: str = "high"
+    review_max_tokens: int = 32000
+    # Position weights are never sent to the model unless you turn this on. Amounts, quantities and your
+    # cost basis are never sent at all.
     share_position_sizes: bool = False
 
 

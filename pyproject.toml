@@ -37,4 +37,5 @@ packages = ["src/portfolio_agent"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-q"
+addopts = "-q -m 'not llm'"
+markers = ["llm: calls the real Claude API (costs money); run with `pytest -m llm`"]
