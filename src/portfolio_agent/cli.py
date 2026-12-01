@@ -15,12 +15,9 @@ from rich.table import Table
 
 from portfolio_agent import DISCLAIMER
 from portfolio_agent.config import load_config
-from portfolio_agent.ingest import load_transactions
 from portfolio_agent.ingest.common import ParseError
-from portfolio_agent.models import Portfolio, Transaction, Warning_
-from portfolio_agent.portfolio import build_portfolio, tax_flags
-from portfolio_agent.portfolio.corporate_actions import corporate_action_transactions
-from portfolio_agent.portfolio.ledger import apply_ticker_renames
+from portfolio_agent.models import Portfolio, Warning_
+from portfolio_agent.portfolio import tax_flags
 from portfolio_agent.portfolio.tax import TAX_NOTE
 
 app = typer.Typer(help="Advisory-only portfolio monitoring agent. It never places trades.", no_args_is_help=True)
@@ -38,28 +35,21 @@ def _qty(v: Decimal) -> str:
 
 
 def _load(paths: list[str] | None, fmt: str | None, config: Path) -> Portfolio:
+    from portfolio_agent.services.context import load_portfolio
+
     cfg = load_config(config)
-    sources = paths or cfg.portfolio.paths
-    txs: list[Transaction] = []
-    warnings: list[Warning_] = []
-    for src in sources:
-        try:
-            res = load_transactions(src, fmt or cfg.portfolio.format, base_currency=cfg.base_currency,
-                                    fx_rate_convention=cfg.revolut.fx_rate_convention)
-        except FileNotFoundError:
-            console.print(f"[red]File not found:[/red] {escape(src)}")
-            raise typer.Exit(1) from None
-        except ParseError as exc:
-            console.print(f"[red]Cannot parse {escape(src)}:[/red] {escape(str(exc))}")
-            raise typer.Exit(1) from None
-        console.print(f"[dim]Parsed {escape(src)} as {res.detected_format}: "
-                      f"{len(res.transactions)} transactions[/dim]")
-        txs += res.transactions
-        warnings += [w.model_copy(update={"message": f"{Path(src).name}: {w.message}"}) for w in res.warnings]
-    if cfg.revolut.ticker_renames:
-        txs = apply_ticker_renames(txs, cfg.revolut.ticker_renames)
-    txs += corporate_action_transactions(cfg.revolut.corporate_actions, {})
-    return build_portfolio(txs, cfg.base_currency, initial_warnings=warnings)
+    log: list[str] = []
+    try:
+        pf = load_portfolio(cfg, paths, fmt, log)
+    except FileNotFoundError as exc:
+        console.print(f"[red]File not found:[/red] {escape(str(exc.filename or exc))}")
+        raise typer.Exit(1) from None
+    except ParseError as exc:
+        console.print(f"[red]Cannot parse statement:[/red] {escape(str(exc))}")
+        raise typer.Exit(1) from None
+    for line in log:
+        console.print(f"[dim]{escape(line)}[/dim]")
+    return pf
 
 
 def _render(pf: Portfolio, show_lots: bool, cfg_path: Path) -> None:
@@ -432,13 +422,62 @@ def alerts(
 
 
 @app.command()
+def serve(
+    host: Annotated[str, typer.Option(help="Interface to listen on. Keep 127.0.0.1 unless behind Tailscale/VPN")] = "127.0.0.1",
+    port: Annotated[int, typer.Option(help="Web UI port")] = 8501,
+    api_port: Annotated[int, typer.Option(help="API port (always bound to 127.0.0.1)")] = 8765,
+) -> None:
+    """Run the web app: FastAPI on 127.0.0.1 plus the Streamlit UI. Needs APP_PASSWORD."""
+    import os
+    import subprocess
+    import sys
+    import time
+
+    from dotenv import load_dotenv
+
+    load_dotenv(".env", override=False)  # keys stay in the environment; nothing is written anywhere
+    if not os.environ.get("APP_PASSWORD"):
+        console.print("[red]Set APP_PASSWORD (environment or .env) first: the app holds your portfolio data.[/red]")
+        raise typer.Exit(1)
+    if not os.environ.get("APP_SECRET"):
+        console.print("[yellow]No APP_SECRET: you'll be signed out whenever the server restarts.[/yellow]")
+    if host not in ("127.0.0.1", "localhost"):
+        console.print(f"[yellow]Listening on {escape(host)}: only do this on a private network (e.g. Tailscale).[/yellow]")
+    env = {**os.environ, "AGENT_API_URL": f"http://127.0.0.1:{api_port}"}
+    app_file = Path(__file__).parent / "web" / "app.py"
+    procs = [
+        subprocess.Popen([sys.executable, "-m", "uvicorn", "portfolio_agent.api.main:app", "--host", "127.0.0.1",
+                          "--port", str(api_port), "--log-level", "warning"], env=env),
+        subprocess.Popen([sys.executable, "-m", "streamlit", "run", str(app_file), "--server.address", host,
+                          "--server.port", str(port), "--server.headless", "true",
+                          "--browser.gatherUsageStats", "false", "--client.toolbarMode", "minimal", "--runner.magicEnabled", "false",
+                          "--theme.base", "light", "--theme.primaryColor", "#2f6fdb"], env=env),
+    ]
+    console.print(f"Web app: http://{host}:{port}   (API on 127.0.0.1:{api_port}). Ctrl+C to stop.")
+    try:
+        while all(p.poll() is None for p in procs):
+            time.sleep(1)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        for p in procs:
+            p.terminate()
+        for p in procs:
+            p.wait(timeout=10)
+
+
+@app.command()
 def briefing(
     summary: Annotated[bool, typer.Option("--assess", help="Use Claude for news and drop alerts (needs ANTHROPIC_API_KEY)")] = False,
     all_alerts: Annotated[bool, typer.Option("--all-alerts", help="Show every current drop, ignore and keep the alert memory")] = False,
+    send: Annotated[bool, typer.Option("--send", help="Also send it to Telegram (TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID)")] = False,
     config: ConfigOpt = Path("config.yaml"),
     refresh: RefreshOpt = False,
 ) -> None:
     """Short daily briefing: market, P&L, thesis-relevant news, any alert, or "no action needed"."""
+    from dotenv import load_dotenv
+
+    load_dotenv(".env", override=False)
     from portfolio_agent.alerts import build_alert, detect_drops
     from portfolio_agent.assessment import assess
     from portfolio_agent.briefing import build_briefing, render_briefing
@@ -484,7 +523,18 @@ def briefing(
         if not all_alerts:
             record(store, fresh, now)
         still_open = [f"{e.ticker} (reported {at:%d %b})" for e, at in seen]
-    console.print(escape(render_briefing(build_briefing(a, news, alerts, now, still_open))))
+    text = render_briefing(build_briefing(a, news, alerts, now, still_open))
+    console.print(escape(text))
+    if send:
+        from portfolio_agent.services.telegram import TelegramError
+        from portfolio_agent.services.telegram import send as tg_send
+
+        try:
+            n = tg_send(text + "\n\nInformational only, not financial advice.")
+            console.print(f"[green]Sent to Telegram ({n} message(s)).[/green]")
+        except TelegramError as exc:
+            console.print(f"[red]Telegram: {escape(str(exc))}[/red]")
+            raise typer.Exit(1) from None
     console.print(f"\n[dim italic]{DISCLAIMER}[/dim italic]")
 
 

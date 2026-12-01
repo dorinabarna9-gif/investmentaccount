@@ -12,6 +12,7 @@ A personal, **advisory-only** agent that monitors a Revolut stock portfolio, tra
 | 2 | Market data (yfinance behind provider interface), SQLite cache, risk metrics, `agent portfolio` / `analyze` / `symbols` | ✅ done |
 | 3 | News ingestion (Finnhub + RSS), dedupe and relevance filter, cited Claude summaries (`agent news`) | ✅ built; real Claude calls untested until a key is set |
 | 3b | Investor profile (`investor_profile.yaml`) as single source of truth; `agent risk` (target progress, risk fit, historical stress vs drawdown limit, review flags); `agent alerts` (sharp-drop alerts) | ✅ built; model-written alerts untested until a key is set |
+| W1 | Web app: FastAPI + password, Streamlit pages Today / Portfolio / Alerts (with decision log) / Settings; `agent serve`; `agent briefing --send` | ✅ built |
 | 4 | Recommendation engine, risk rules, `recommendations_log` | — |
 | 5 | Scheduling, Telegram alerts, daily and weekly Markdown reports | — |
 | 6 | (optional) Streamlit dashboard, recommendation backtest | — |
@@ -52,6 +53,22 @@ uv run agent import data/statement.csv --lots
 
 ```bash
 uv run agent import holdings.yaml --json
+```
+
+## Web app
+
+```bash
+APP_PASSWORD='choose-a-long-one' APP_SECRET='another-random-string' uv run agent serve
+```
+
+Open http://127.0.0.1:8501 and sign in. The API runs on 127.0.0.1:8765 and the UI only talks to it, so the
+front end can be replaced later (see `docs/web-platform-plan.md`). Put `APP_PASSWORD`, `APP_SECRET` and any API
+keys in `.env` instead of the command line if you prefer; nothing is hard-coded.
+
+Daily briefing to Telegram (cron, 07:40 on weekdays, from the project folder):
+
+```bash
+40 7 * * 1-5  cd /path/to/investmentaccount && uv run agent briefing --send >> data/briefing.log 2>&1
 ```
 
 ## Investor profile

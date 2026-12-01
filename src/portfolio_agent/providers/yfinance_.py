@@ -9,7 +9,12 @@ from typing import Any
 
 import pandas as pd
 
-from portfolio_agent.providers.base import DataUnavailable, PriceHistory, Profile, now_utc
+from portfolio_agent.providers.base import (
+    DataUnavailable,
+    PriceHistory,
+    Profile,
+    now_utc,
+)
 
 log = logging.getLogger(__name__)
 

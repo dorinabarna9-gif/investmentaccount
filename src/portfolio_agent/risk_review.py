@@ -11,14 +11,19 @@ from portfolio_agent.assessment import Assessment, fresh_history, repaired_histo
 from portfolio_agent.config import AppConfig
 from portfolio_agent.models import Portfolio
 from portfolio_agent.portfolio.metrics import to_base_series
-from portfolio_agent.portfolio.stress import SCENARIOS, ScenarioResult, holding_betas, run_all
+from portfolio_agent.portfolio.stress import (
+    SCENARIOS,
+    ScenarioResult,
+    holding_betas,
+    run_all,
+)
 from portfolio_agent.portfolio.targets import (
     Finding,
     downside_findings,
     profile_consistency,
     review_flags,
-    structure_flags,
     risk_vs_target,
+    structure_flags,
     target_progress,
 )
 from portfolio_agent.providers.base import DataUnavailable, MarketDataProvider

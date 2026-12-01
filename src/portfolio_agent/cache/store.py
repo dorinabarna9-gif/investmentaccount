@@ -20,7 +20,12 @@ from typing import TypeVar
 
 import pandas as pd
 
-from portfolio_agent.providers.base import DataUnavailable, MarketDataProvider, PriceHistory, Profile
+from portfolio_agent.providers.base import (
+    DataUnavailable,
+    MarketDataProvider,
+    PriceHistory,
+    Profile,
+)
 
 T = TypeVar("T")
 

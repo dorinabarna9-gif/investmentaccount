@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field, field_validator
 _RANGE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*(?:-|–|to)\s*(\d+(?:\.\d+)?)\s*%?\s*$")
 
 
-def parse_range(text: str | int | float, *, percent: bool = False) -> tuple[float, float]:
+def parse_range(text: str | float, *, percent: bool = False) -> tuple[float, float]:
     """'12-20%' → (0.12, 0.20) with percent=True; '1-3' → (1, 3). A single number gives (n, n)."""
     if isinstance(text, (int, float)):
         lo = hi = float(text)

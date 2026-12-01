@@ -1,0 +1,106 @@
+"""Web layer: auth, the API's guards, settings writes and the decision log. No network."""
+
+from __future__ import annotations
+
+import time
+from pathlib import Path
+
+import pytest
+import yaml
+from fastapi.testclient import TestClient
+
+from portfolio_agent.api import auth
+from portfolio_agent.services.telegram import chunks
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def test_tokens_sign_and_expire(monkeypatch) -> None:
+    monkeypatch.setenv("APP_SECRET", "s1")
+    t = auth.issue_token()
+    assert auth.verify_token(t)
+    assert not auth.verify_token(t, now=time.time() + auth.TOKEN_HOURS * 3600 + 5)
+    assert not auth.verify_token(t[:-3] + "AAA")
+    assert not auth.verify_token("garbage")
+    monkeypatch.setenv("APP_SECRET", "s2")  # rotating the secret signs everyone out
+    assert not auth.verify_token(t)
+
+
+def test_password_check(monkeypatch) -> None:
+    monkeypatch.delenv("APP_PASSWORD", raising=False)
+    assert not auth.check_password("")  # no password configured: nobody gets in
+    monkeypatch.setenv("APP_PASSWORD", "pw")
+    assert auth.check_password("pw") and not auth.check_password("pW")
+
+
+@pytest.fixture
+def client(monkeypatch, tmp_path):
+    monkeypatch.setenv("APP_PASSWORD", "pw")
+    monkeypatch.setenv("APP_SECRET", "test")
+    (tmp_path / "investor_profile.yaml").write_text((ROOT / "investor_profile.yaml").read_text())
+    (tmp_path / "config.yaml").write_text(f"market_data: {{db_path: {tmp_path}/agent.db}}\n"
+                                          f"portfolio: {{path: {tmp_path}/statement.csv}}\n")
+    monkeypatch.setenv("AGENT_CONFIG", str(tmp_path / "config.yaml"))
+    from portfolio_agent.api.main import app
+    from portfolio_agent.services import snapshot
+    snapshot.invalidate()
+    return TestClient(app)
+
+
+def _login(c) -> dict:
+    return {"Authorization": "Bearer " + c.post("/api/login", json={"password": "pw"}).json()["token"]}
+
+
+def test_every_data_endpoint_needs_a_token(client) -> None:
+    for path in ("/api/today", "/api/portfolio", "/api/alerts", "/api/settings/profile", "/api/settings/status"):
+        assert client.get(path).status_code == 401, path
+    assert client.get("/api/today", headers={"Authorization": "Bearer nope"}).status_code == 401
+    assert client.post("/api/login", json={"password": "wrong"}).status_code == 401
+    assert client.get("/api/health").status_code == 200
+
+
+def test_missing_statement_is_a_clear_409(client) -> None:
+    r = client.get("/api/today", headers=_login(client))
+    assert r.status_code == 409 and "Upload one under Settings" in r.json()["detail"]
+
+
+def test_profile_edit_round_trip_keeps_other_fields(client, tmp_path) -> None:
+    h = _login(client)
+    form = client.get("/api/settings/profile", headers=h).json()
+    assert form["target_low_pct"] == 12 and form["max_drawdown_pct"] == 30
+    form.update(target_low_pct=8, target_high_pct=12, max_drawdown_pct=35, exclusions=["tsla", " "])
+    assert client.put("/api/settings/profile", json=form, headers=h).status_code == 200
+    saved = yaml.safe_load((tmp_path / "investor_profile.yaml").read_text())
+    assert saved["objectives"]["target_annual_return"] == "8-12%"
+    assert saved["risk"]["max_tolerated_drawdown_pct"] == 35
+    assert saved["style"]["exclusions"] == ["TSLA"]
+    assert saved["behaviour"]["on_sharp_drop"] == "warn_and_let_user_decide"  # untouched fields survive
+    assert (tmp_path / "investor_profile.yaml.bak").exists()
+    form.update(target_low_pct=30, target_high_pct=10)
+    assert client.put("/api/settings/profile", json=form, headers=h).status_code == 422
+
+
+def test_statement_upload_is_validated_before_replacing(client, tmp_path) -> None:
+    h = _login(client)
+    bad = client.post("/api/settings/statement", headers=h, files={"file": ("s.csv", b"not,a,statement\n1,2,3\n")})
+    assert bad.status_code == 422 and not (tmp_path / "statement.csv").exists()
+    good = ("Date,Ticker,Type,Quantity,Price per share,Total Amount,Currency,FX Rate\n"
+            "2024-01-19T13:26:11Z,,CASH TOP-UP,,,EUR 100,EUR,1.0000\n"
+            "2024-01-19T13:26:37Z,AUM5,BUY - MARKET,0.5,EUR 100,EUR 50,EUR,1.0000\n")
+    r = client.post("/api/settings/statement", headers=h, files={"file": ("s.csv", good.encode())})
+    assert r.status_code == 200, r.text
+    assert r.json()["open_positions"] == 1 and (tmp_path / "statement.csv").exists()
+
+
+def test_decisions_log(client) -> None:
+    from portfolio_agent.services import decisions
+
+    d = decisions.record("NVDA", "hold", "thesis intact", "hold", "low", "-23% from the 20-day high")
+    assert decisions.latest("NVDA").id == d.id and decisions.history()[0].note == "thesis intact"
+    assert decisions.latest("AAPL") is None
+
+
+def test_telegram_chunks_split_on_lines() -> None:
+    text = "\n".join(f"line {i} " + "x" * 50 for i in range(200))
+    parts = chunks(text, limit=1000)
+    assert all(len(p) <= 1000 for p in parts) and "".join(parts) == text

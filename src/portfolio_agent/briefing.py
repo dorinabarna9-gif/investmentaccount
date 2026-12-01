@@ -21,10 +21,10 @@ _MATERIAL = re.compile(
     r"\b(guidance|outlook|forecast|earnings|results|downgrad\w*|upgrad\w*|lawsuit|sues?|probe|"
     r"investigation|recall|ban|tariffs?|export|sanctions?|acquir\w+|acquisition|merger|buyback|ceo|cfo|"
     r"resign\w*|layoffs?|fda|approval|antitrust|regulat\w+|short[- ]seller|bankruptcy|fraud|"
-    r"delay\w*|shortage)\b", re.I)
+    r"delay\w*|shortage)\b", re.IGNORECASE)
 # Click-bait and explainer formats that name a keyword without reporting anything.
 _FILLER = re.compile(r"^(is|are|should|does|do|will|why|how|what|here'?s|buy|3|5|7|10)\b|\?\s*(\(.*\))?$|"
-                     r"\b(you'?d need|how many shares|before (its|the)|stock a buy)\b", re.I)
+                     r"\b(you'?d need|how many shares|before (its|the)|stock a buy)\b", re.IGNORECASE)
 MAX_NEWS_LINES = 4
 
 
@@ -71,13 +71,10 @@ def market_line(a: Assessment) -> str:
     return "Market: " + ", ".join(parts) + (" (some data stale)" if stale else "")
 
 
-def portfolio_lines(a: Assessment) -> list[str]:
-    v = a.valuation
-    base = a.base_currency
-    if v.invested_value_base is None:
-        return ["Portfolio: value unavailable (missing prices)"]
-    day: dict[str, tuple[float, float]] = {}  # ticker -> (change in base, return)
-    for p in v.positions:
+def day_moves(a: Assessment) -> dict[str, tuple[float, float]]:
+    """ticker -> (today's change in base currency, today's price return). Price move only, FX ignored."""
+    day: dict[str, tuple[float, float]] = {}
+    for p in a.valuation.positions:
         h = a.histories.get(p.ticker)
         if h is None or p.market_value_base is None or len(h.bars) < 2:
             continue
@@ -85,6 +82,15 @@ def portfolio_lines(a: Assessment) -> list[str]:
         r = float(c.iloc[-1] / c.iloc[-2] - 1)
         mv = float(p.market_value_base)
         day[p.ticker] = (mv - mv / (1 + r), r)
+    return day
+
+
+def portfolio_lines(a: Assessment) -> list[str]:
+    v = a.valuation
+    base = a.base_currency
+    if v.invested_value_base is None:
+        return ["Portfolio: value unavailable (missing prices)"]
+    day = day_moves(a)
     total = float(v.total_value_base or v.invested_value_base)
     lines = []
     if day:

@@ -246,7 +246,7 @@ def render_alert_text(alert: DropAlert) -> str:
     lines.append("3) Valuation now")
     lines.append("• " + (", ".join(alert.valuation) if alert.valuation else "Valuation data unavailable"))
     lines.append("4) Your options (you decide)")
-    mark = lambda k: " <- leaning" if alert.leaning == k else ""  # noqa: E731
+    mark = lambda k: " <- leaning" if alert.leaning == k else ""
     lines += [f"• Hold: keep the position and wait for the next datapoint{mark('hold')}",
               f"• Add: only if you believe the thesis is intact{mark('add')}",
               f"• Trim: only if the business case got worse{mark('trim')}"]
@@ -264,5 +264,5 @@ def render_alert_compact(alert: DropAlert) -> str:
     lines = [f"ALERT: {name} ({e.ticker}): " + "; ".join(e.triggers),
              "   " + (", ".join(alert.valuation[:3]) if alert.valuation else "Valuation data unavailable")
              + ". Cause not assessed; a fall alone is no reason to act. Leaning: hold (low confidence).",
-             f"   Full explanation and options: agent alerts --assess"]
+             "   Full explanation and options: agent alerts --assess"]
     return "\n".join(lines)
