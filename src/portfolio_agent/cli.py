@@ -432,9 +432,60 @@ def alerts(
 
 
 @app.command()
-def briefing() -> None:
-    """Daily Markdown briefing (Phase 5)."""
-    _not_yet(5)
+def briefing(
+    summary: Annotated[bool, typer.Option("--assess", help="Use Claude for news and drop alerts (needs ANTHROPIC_API_KEY)")] = False,
+    all_alerts: Annotated[bool, typer.Option("--all-alerts", help="Show every current drop, ignore and keep the alert memory")] = False,
+    config: ConfigOpt = Path("config.yaml"),
+    refresh: RefreshOpt = False,
+) -> None:
+    """Short daily briefing: market, P&L, thesis-relevant news, any alert, or "no action needed"."""
+    from portfolio_agent.alerts import build_alert, detect_drops
+    from portfolio_agent.assessment import assess
+    from portfolio_agent.briefing import build_briefing, render_briefing
+    from portfolio_agent.config import Secrets
+    from portfolio_agent.llm import AnthropicLLM, LLMError
+    from portfolio_agent.llm.summarize import summarize_news
+
+    cfg = load_config(config)
+    pf = _load(None, None, config)
+    provider = _provider(config, refresh)
+    llm = None
+    if summary:
+        key = Secrets().anthropic_api_key
+        if key:
+            llm = AnthropicLLM(key.get_secret_value(), cfg.llm.summary_model, cfg.llm.max_tokens)
+        else:
+            console.print("[yellow]--assess needs ANTHROPIC_API_KEY: using headline matching instead.[/yellow]")
+    with console.status("Building briefing…"):
+        a = assess(pf, cfg, provider)
+        service = _news_service(cfg, config, refresh)
+        news = {}
+        for p in pf.open_positions():
+            prof, res = a.profiles.get(p.ticker), a.resolutions.get(p.ticker)
+            if res is None or res.symbol is None or (prof and prof.quote_type == "ETF"):
+                continue
+            bundle = service.collect(p.ticker, res.symbol.replace("-", "."), prof.name if prof else None,
+                                     cfg.news.lookback_days, cfg.news.max_items_per_ticker)
+            result = None
+            if llm and bundle.items:
+                try:
+                    result = summarize_news(llm, bundle)
+                except LLMError as exc:
+                    a.issues.append(f"{p.ticker}: news summary failed ({exc})")
+            news[p.ticker] = (bundle, result)
+        from portfolio_agent.alerts.state import record, split_new
+        from portfolio_agent.cache import Store
+
+        store, now = Store(cfg.market_data.db_path), datetime.now(UTC)
+        events = detect_drops(a.histories, cfg.risk)
+        fresh, seen = (events, []) if all_alerts else split_new(store, events, now)
+        alerts = [build_alert(llm, e, news.get(e.ticker, (None, None))[0], a.profiles.get(e.ticker), cfg.profile)
+                  for e in fresh]
+        if not all_alerts:
+            record(store, fresh, now)
+        still_open = [f"{e.ticker} (reported {at:%d %b})" for e, at in seen]
+    console.print(escape(render_briefing(build_briefing(a, news, alerts, now, still_open))))
+    console.print(f"\n[dim italic]{DISCLAIMER}[/dim italic]")
 
 
 @app.command()

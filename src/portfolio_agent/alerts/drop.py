@@ -255,3 +255,14 @@ def render_alert_text(alert: DropAlert) -> str:
     lines += [f"Note: {n}" for n in alert.notes]
     lines.append("A fall alone is not a reason to sell. Informational, not advice.")
     return "\n".join(lines)
+
+
+def render_alert_compact(alert: DropAlert) -> str:
+    """Three lines for the daily briefing. Used when the model has not explained the move."""
+    e = alert.event
+    name = alert.company or e.ticker
+    lines = [f"ALERT: {name} ({e.ticker}): " + "; ".join(e.triggers),
+             "   " + (", ".join(alert.valuation[:3]) if alert.valuation else "Valuation data unavailable")
+             + ". Cause not assessed; a fall alone is no reason to act. Leaning: hold (low confidence).",
+             f"   Full explanation and options: agent alerts --assess"]
+    return "\n".join(lines)
