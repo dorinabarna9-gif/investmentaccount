@@ -11,12 +11,13 @@ from portfolio_agent.assessment import Assessment, fresh_history, repaired_histo
 from portfolio_agent.config import AppConfig
 from portfolio_agent.models import Portfolio
 from portfolio_agent.portfolio.metrics import to_base_series
-from portfolio_agent.portfolio.stress import SCENARIOS, ScenarioResult, run_all
+from portfolio_agent.portfolio.stress import SCENARIOS, ScenarioResult, holding_betas, run_all
 from portfolio_agent.portfolio.targets import (
     Finding,
     downside_findings,
     profile_consistency,
     review_flags,
+    structure_flags,
     risk_vs_target,
     target_progress,
 )
@@ -75,15 +76,16 @@ def build_risk_review(pf: Portfolio, cfg: AppConfig, provider: MarketDataProvide
     except DataUnavailable as exc:
         issues.append(f"Stress test: benchmark {cfg.benchmark} unavailable ({exc})")
 
-    beta = a.risk.beta if a.risk else None
-    scenarios = run_all(weights, prices_base, bench, beta)
+    # A holding too young for a scenario is proxied by the index times ITS OWN beta (1.0 if it has too little history).
+    scenarios = run_all(weights, prices_base, bench, holding_betas(prices_base, bench))
     rf = cfg.risk_free_rate
     target = profile.objectives.target_range
     return RiskReview(
         progress=target_progress(a.risk, target),
         fit=risk_vs_target(a.risk, target, rf, profile.limits),
         downside=downside_findings(scenarios, a.risk, profile),
-        flags=review_flags(weights, values, is_etf, a.allocation["sector"], a.allocation["currency"], profile.limits),
+        flags=review_flags(weights, values, is_etf, a.allocation["sector"], a.allocation["currency"], profile.limits)
+        + structure_flags(values, is_etf, profile),
         consistency=profile_consistency(profile, rf),
         scenarios=scenarios,
         issues=issues,

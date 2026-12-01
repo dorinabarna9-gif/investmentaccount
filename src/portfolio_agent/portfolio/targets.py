@@ -116,10 +116,11 @@ def review_flags(weights: Mapping[str, float], values_base: Mapping[str, float],
         if cap is not None and w > cap:
             out.append(Finding("review", f"{t} is {w:.0%} of the portfolio (limit {cap:.0%}): worth a review of "
                                          "the thesis and sizing. Not a sell signal."))
-        v = values_base.get(t)
-        if v is not None and v < limits.min_position_eur:
-            out.append(Finding("review", f"{t} is only {v:,.0f} EUR (below {limits.min_position_eur:,.0f}): too small "
-                                         "to matter, so consider whether it earns its place."))
+    small = sorted((t for t, v in values_base.items() if v < limits.min_position_eur), key=lambda t: values_base[t])
+    if small:
+        out.append(Finding("review", f"{len(small)} of {len(values_base)} positions are under "
+                                     f"{limits.min_position_eur:,.0f} EUR ({', '.join(small)}). Positions this small "
+                                     "barely move the result; worth deciding which earn their place."))
     for label, w in sector_weights.items():
         if w > limits.max_sector_weight and not label.startswith(("ETF", "Unknown")):
             out.append(Finding("review", f"Sector {label} is {w:.0%} (limit {limits.max_sector_weight:.0%}). "
@@ -157,4 +158,23 @@ def profile_consistency(profile: InvestorProfile, rf: float) -> list[Finding]:
             "info",
             f"With a {h_lo:g}-year low end, a {dd:.0%} fall may not recover inside your window, so it is worth "
             "deciding whether that limit is a pain threshold or the point where you would actually sell."))
+    return out
+
+
+def structure_flags(values_base: Mapping[str, float], is_etf: Mapping[str, bool], profile: InvestorProfile) -> list[Finding]:
+    """Capital still to deploy and the number of single stocks against the structure in the profile."""
+    out: list[Finding] = []
+    invested = sum(values_base.values())
+    capital = profile.investor.capital_eur
+    if invested < capital * 0.98:
+        out.append(Finding("info", f"Invested {invested:,.0f} of {capital:,.0f} {profile.investor.base_currency} "
+                                   f"planned: {capital - invested:,.0f} still to add. New money is a chance to "
+                                   "build up the positions you believe in rather than add new small ones."))
+    rng = profile.portfolio_structure.stock_count_range
+    n = sum(1 for t in values_base if not is_etf.get(t))
+    if rng and n > rng[1]:
+        out.append(Finding("review", f"{n} single stocks against a structure of {rng[0]}-{rng[1]}: a long tail "
+                                     "of small stocks dilutes both research attention and results."))
+    elif rng and n < rng[0]:
+        out.append(Finding("info", f"{n} single stocks, fewer than the {rng[0]}-{rng[1]} in your structure."))
     return out

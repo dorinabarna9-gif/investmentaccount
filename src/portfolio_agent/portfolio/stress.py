@@ -57,7 +57,7 @@ class ScenarioResult:
 
 
 def run_scenario(sc: Scenario, weights: Mapping[str, float], prices_base: Mapping[str, pd.Series],
-                 benchmark_base: pd.Series | None, beta: float | None) -> ScenarioResult:
+                 benchmark_base: pd.Series | None, betas: Mapping[str, float] | None = None) -> ScenarioResult:
     proxy = window_return(benchmark_base, sc.start, sc.end) if benchmark_base is not None else None
     res = ScenarioResult(sc, None, 0.0)
     total = covered = 0.0
@@ -71,7 +71,7 @@ def run_scenario(sc: Scenario, weights: Mapping[str, float], prices_base: Mappin
             r = own
             res.own_data.append(t)
         elif proxy is not None:
-            r = proxy * (beta if beta is not None else 1.0)
+            r = proxy * (betas or {}).get(t, 1.0)
             res.proxied.append(t)
         else:
             res.missing.append(t)
@@ -84,6 +84,20 @@ def run_scenario(sc: Scenario, weights: Mapping[str, float], prices_base: Mappin
     return res
 
 
+def holding_betas(prices_base: Mapping[str, pd.Series], benchmark_base: pd.Series | None,
+                  min_obs: int = 120) -> dict[str, float]:
+    """Each holding's own beta to the benchmark, from the daily returns they share. Skipped below `min_obs` days."""
+    out: dict[str, float] = {}
+    if benchmark_base is None:
+        return out
+    br = benchmark_base.pct_change()
+    for t, s in prices_base.items():
+        j = pd.concat([s.pct_change(), br], axis=1, keys=["h", "b"], sort=True).dropna()
+        if len(j) >= min_obs and j["b"].var() > 0:
+            out[t] = float(j["h"].cov(j["b"]) / j["b"].var())
+    return out
+
+
 def run_all(weights: Mapping[str, float], prices_base: Mapping[str, pd.Series], benchmark_base: pd.Series | None,
-            beta: float | None, scenarios: tuple[Scenario, ...] = SCENARIOS) -> list[ScenarioResult]:
-    return [run_scenario(sc, weights, prices_base, benchmark_base, beta) for sc in scenarios]
+            betas: Mapping[str, float] | None = None, scenarios: tuple[Scenario, ...] = SCENARIOS) -> list[ScenarioResult]:
+    return [run_scenario(sc, weights, prices_base, benchmark_base, betas) for sc in scenarios]

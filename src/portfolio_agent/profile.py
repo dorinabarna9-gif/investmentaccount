@@ -86,6 +86,12 @@ class PortfolioStructure(BaseModel):
     instruments: list[str] = Field(default_factory=lambda: ["stocks", "ETFs"])
 
 
+    @property
+    def stock_count_range(self) -> tuple[int, int] | None:
+        m = re.search(r"(\d+)\s*-\s*(\d+)", self.structure)
+        return (int(m.group(1)), int(m.group(2))) if m else None
+
+
 class Behaviour(BaseModel):
     on_sharp_drop: str = "warn_and_let_user_decide"
     hold_is_valid_default: bool = True
@@ -110,7 +116,7 @@ class Limits(BaseModel):
     max_etf_weight: float | None = None    # ETFs are diversified; uncapped unless set
     max_sector_weight: float = 0.50        # a tech/AI tilt is intended, so this is loose
     max_currency_weight: float = 0.70      # warning only
-    min_position_eur: float = 500          # below this a position is fragment noise on a 10k account
+    min_position_eur: float = 300          # below this a position is fragment noise on a 10k account
     assumed_sharpe: float = 0.4            # long-run reward per unit of volatility; used only to judge target fit
     bear_drawdown_per_vol: float = 1.75    # a bear-market drawdown is roughly this multiple of annual volatility
     stress_loss_buffer: float = 0.85       # warn when a stress loss reaches 85% of the tolerance, not only above it

@@ -95,7 +95,7 @@ def test_scenario_proxies_and_excludes_with_labels() -> None:
     crash[idx >= "2020-03-01"] = 60.0  # -40%
     young = crash["2020-03-10":]
     bench = crash.copy()  # also -40%
-    r = run_scenario(sc, {"OLD": 0.5, "NEW": 0.5}, {"OLD": crash, "NEW": young}, bench, beta=1.0)
+    r = run_scenario(sc, {"OLD": 0.5, "NEW": 0.5}, {"OLD": crash, "NEW": young}, bench, {"NEW": 1.0})
     assert r.proxied == ["NEW"] and r.own_data == ["OLD"]
     assert r.portfolio_return == pytest.approx(-0.40)
     r2 = run_scenario(sc, {"OLD": 0.5, "NEW": 0.5}, {"OLD": crash, "NEW": young}, None, None)
@@ -110,7 +110,7 @@ def test_downside_warns_above_and_near_the_tolerance() -> None:
         s = pd.Series(100.0, index=idx)
         s[idx >= "2020-03-01"] = 100 * (1 - loss)
         s[idx >= "2022-03-01"] = 100 * (1 - loss)
-        return [run_scenario(sc, {"A": 1.0}, {"A": s}, s, 1.0) for sc in SCENARIOS]
+        return [run_scenario(sc, {"A": 1.0}, {"A": s}, s) for sc in SCENARIOS]
     assert downside_findings(run(0.35), None, p)[0].level == "warning"
     assert downside_findings(run(0.27), None, p)[0].level == "review"   # >= 85% of 30%
     assert downside_findings(run(0.10), None, p)[0].level == "ok"
@@ -125,7 +125,7 @@ def test_review_flags_are_reviews_never_trades() -> None:
     text = " ".join(x.text for x in f)
     assert {x.level for x in f} == {"review"}
     assert "NVDA is 45%" in text and "SPY5 is 40%" not in text      # ETFs are uncapped by default
-    assert "TINY is only 100 EUR" in text and "Technology" in text and "USD exposure" in text
+    assert "1 of 3 positions are under 300 EUR (TINY)" in text and "Technology" in text and "USD exposure" in text
     assert "sell" not in text.replace("Not a sell signal", "").lower()
 
 
@@ -173,3 +173,28 @@ def test_risk_review_end_to_end_offline() -> None:
     assert rr.progress and rr.fit and rr.downside and rr.consistency
     assert rr.downside[0].level in {"ok", "review", "warning"}
     assert not np.isnan(s2022.portfolio_return)
+
+
+def test_proxy_uses_the_holdings_own_beta_not_the_portfolios() -> None:
+    from portfolio_agent.portfolio.stress import holding_betas
+
+    idx = pd.bdate_range("2023-01-02", "2024-12-31")
+    rng = pd.Series(range(len(idx)), index=idx, dtype=float)
+    bench = 100 * (1 + 0.01 * (rng % 3 - 1)).cumprod()
+    etf = 100 * (1 + 0.01 * (rng % 3 - 1)).cumprod()       # tracks the index: beta 1
+    lever = 100 * (1 + 0.02 * (rng % 3 - 1)).cumprod()     # moves twice as much: beta 2
+    young = etf.iloc[-50:]                                   # too little history: no beta, falls back to 1.0
+    b = holding_betas({"ETF": etf, "LEV": lever, "YOUNG": young}, bench)
+    assert b["ETF"] == pytest.approx(1.0) and b["LEV"] == pytest.approx(2.0) and "YOUNG" not in b
+
+
+def test_structure_flags_show_capital_gap_and_stock_count() -> None:
+    from portfolio_agent.portfolio.targets import structure_flags
+
+    p = InvestorProfile()
+    vals = {f"S{i}": 100.0 for i in range(10)} | {"ETF1": 3000.0}
+    f = structure_flags(vals, {"ETF1": True}, p)
+    text = " ".join(x.text for x in f)
+    assert "4,000 of 10,000 EUR planned: 6,000 still to add" in text
+    assert "10 single stocks against a structure of 5-8" in text
+    assert structure_flags({"A": 5000.0, "B": 5000.0}, {}, p)[0].level == "info"  # 2 stocks: fewer than 5-8
