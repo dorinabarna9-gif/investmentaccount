@@ -259,3 +259,43 @@ def render_analysis(console: Console, ticker: str, symbol: str, h: PriceHistory,
         console.print(f"[yellow]• {escape(i)}[/yellow]")
     console.print("[dim]Data only. Analysis and recommendations come in Phases 3–4.[/dim]")
     console.print(f"[dim italic]{DISCLAIMER}[/dim italic]")
+
+
+_SENTIMENT_STYLE = {"positive": "green", "negative": "red", "mixed": "yellow", "neutral": "white",
+                    "insufficient_data": "dim"}
+
+
+def render_news(console: Console, bundle, summary=None) -> None:
+    """Facts first (the filtered items with source, date and link), then the model's opinion, clearly labelled."""
+    title = f"{bundle.ticker}" + (f": {bundle.company}" if bundle.company else "")
+    console.print(f"[bold]{escape(title)}[/bold]  [dim]{len(bundle.items)} relevant of {bundle.fetched} fetched "
+                  f"({bundle.dropped_irrelevant} off-topic, {bundle.dropped_duplicates} duplicates)[/dim]")
+    if bundle.items:
+        t = Table(show_header=True, header_style="bold", expand=False)
+        for col in ("ID", "Published (UTC)", "Source", "Headline"):
+            t.add_column(col, overflow="fold", max_width=90 if col == "Headline" else None)
+        for it in bundle.items:
+            t.add_row(it.id, f"{it.published_at:%Y-%m-%d %H:%M}", escape(it.source), escape(it.headline))
+        console.print(t)
+    for i in bundle.issues:
+        console.print(f"[yellow]• {escape(i)}[/yellow]")
+    if summary is not None:
+        style = _SENTIMENT_STYLE.get(summary.sentiment, "white")
+        console.print(f"\n[bold]Assessment (model opinion, {escape(summary.model)})[/bold]  "
+                      f"tone: [{style}]{summary.sentiment}[/{style}]")
+        for p in summary.points:
+            console.print(escape(f"  • {p.text} [{', '.join(p.cites)}]"))
+        if summary.watch_items:
+            console.print("  [bold]Watch:[/bold]")
+            for p in summary.watch_items:
+                console.print(escape(f"  • {p.text} [{', '.join(p.cites)}]"))
+        if not summary.points and not summary.watch_items:
+            console.print("  [dim]Not enough relevant news to summarise.[/dim]")
+        if summary.dropped_points:
+            console.print(f"  [yellow]{len(summary.dropped_points)} point(s) rejected: cited numbers or ids "
+                          f"were not in the sources.[/yellow]")
+        console.print("[dim]Sources:[/dim]")
+        for it in bundle.items:
+            if any(it.id in p.cites for p in [*summary.points, *summary.watch_items]):
+                console.print(escape(f"  [{it.id}] {it.source}, {it.published_at:%Y-%m-%d}: {it.url}"), style="dim")
+    console.print()

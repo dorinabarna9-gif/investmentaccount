@@ -235,6 +235,101 @@ def analyze(
     render_analysis(console, t, sym, h, compute_technicals(h.bars), prof, pos, cfg.base_currency, fx_rate, issues)
 
 
+def _news_service(cfg, config: Path, refresh: bool):
+    from datetime import timedelta
+
+    from portfolio_agent.cache import Store
+    from portfolio_agent.config import Secrets
+    from portfolio_agent.news import NewsService
+    from portfolio_agent.news.providers import FinnhubNews, RssNews
+
+    providers: list = []
+    key = Secrets().finnhub_api_key
+    if cfg.news.use_finnhub:
+        if key:
+            providers.append(FinnhubNews(key.get_secret_value()))
+        else:
+            console.print("[yellow]No FINNHUB_API_KEY in .env: Finnhub news skipped (RSS only).[/yellow]")
+    providers += [RssNews(n, u) for n, u in {**cfg.news.rss_per_ticker, **cfg.news.rss_general}.items()]
+    return NewsService(providers, Store(cfg.market_data.db_path),
+                       ttl=timedelta(minutes=cfg.news.cache_ttl_minutes), refresh=refresh)
+
+
+@app.command()
+def news(
+    ticker: Annotated[str | None, typer.Argument(help="Ticker (default: every open position)")] = None,
+    summary: Annotated[bool, typer.Option("--summary", help="Summarise with Claude (needs ANTHROPIC_API_KEY)")] = False,
+    days: Annotated[int | None, typer.Option("--days", help="Look-back window in days")] = None,
+    config: ConfigOpt = Path("config.yaml"),
+    refresh: RefreshOpt = False,
+) -> None:
+    """Relevant, deduplicated news per holding, optionally summarised by Claude with citations."""
+    from portfolio_agent.config import Secrets
+    from portfolio_agent.llm import AnthropicLLM, LLMError
+    from portfolio_agent.llm.summarize import summarize_news
+    from portfolio_agent.render import render_news
+    from portfolio_agent.symbols import resolve_symbol
+
+    cfg = load_config(config)
+    pf = None
+    try:
+        pf = _load(None, None, config)
+    except typer.Exit:
+        pass
+    if ticker:
+        names = [ticker.upper()]
+    elif pf:
+        names = [p.ticker for p in pf.open_positions()]
+    else:
+        console.print("[red]Give a ticker, or provide a statement so I know your holdings.[/red]")
+        raise typer.Exit(1)
+
+    llm = None
+    if summary:
+        key = Secrets().anthropic_api_key
+        if not key:
+            console.print("[red]--summary needs ANTHROPIC_API_KEY (add it to .env or the environment).[/red] "
+                          "Showing the filtered news without a summary.")
+        else:
+            llm = AnthropicLLM(key.get_secret_value(), cfg.llm.summary_model, cfg.llm.max_tokens)
+
+    provider = _provider(config, refresh)
+    service = _news_service(cfg, config, refresh)
+    tokens_in = tokens_out = 0
+    for t in names:
+        pos = pf.positions.get(t) if pf else None
+        res = resolve_symbol(t, pos.currency if pos else "USD", provider, cfg.symbols,
+                             pos.lots[-1].cost_per_share_local if pos and pos.lots else None)
+        if res.symbol is None:
+            console.print(f"[yellow]{escape(t)}: {escape(res.note)}[/yellow]")
+            continue
+        prof = None
+        try:
+            prof = provider.profile(res.symbol)
+        except Exception as exc:
+            console.print(f"[dim]{escape(t)}: no company profile ({escape(str(exc)[:80])})[/dim]")
+        if prof and prof.quote_type == "ETF":
+            console.print(f"[bold]{escape(t)}[/bold] is an ETF ({escape(prof.name or '')}): company news doesn't "
+                          "apply. Market-wide news comes with the daily briefing.\n")
+            continue
+        with console.status(f"News for {t}…"):
+            bundle = service.collect(t, res.symbol.replace("-", "."), prof.name if prof else None,
+                                     days or cfg.news.lookback_days, cfg.news.max_items_per_ticker)
+        result = None
+        if llm and bundle.items:
+            with console.status(f"Summarising {t} with {llm.model}…"):
+                try:
+                    result = summarize_news(llm, bundle)
+                    tokens_in += result.input_tokens
+                    tokens_out += result.output_tokens
+                except LLMError as exc:
+                    console.print(f"[red]{escape(t)}: summary failed: {escape(str(exc))}[/red]")
+        render_news(console, bundle, result)
+    if tokens_in:
+        console.print(f"[dim]Claude usage: {tokens_in:,} input + {tokens_out:,} output tokens ({cfg.llm.summary_model}).[/dim]")
+    console.print(f"[dim italic]{DISCLAIMER}[/dim italic]")
+
+
 @app.command()
 def symbols(config: ConfigOpt = Path("config.yaml"), refresh: RefreshOpt = False) -> None:
     """Show how each holding maps to a market-data symbol, with a YAML snippet to pin them."""

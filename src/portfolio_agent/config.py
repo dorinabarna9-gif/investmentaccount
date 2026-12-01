@@ -9,6 +9,7 @@ import yaml
 from pydantic import BaseModel, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from portfolio_agent.news.providers import DEFAULT_RSS_GENERAL, DEFAULT_RSS_PER_TICKER
 from portfolio_agent.portfolio.corporate_actions import SpinOff
 
 
@@ -85,8 +86,28 @@ class MarketDataOptions(BaseModel):
     max_price_age_days: int = 4  # older prices are flagged STALE (covers weekends + a holiday)
 
 
+class NewsOptions(BaseModel):
+    lookback_days: int = 7
+    max_items_per_ticker: int = 8
+    cache_ttl_minutes: int = 15
+    use_finnhub: bool = True  # needs FINNHUB_API_KEY in .env
+    # Company-specific RSS feeds ({symbol} is replaced) and general market feeds. Add or remove freely.
+    rss_per_ticker: dict[str, str] = Field(default_factory=lambda: dict(DEFAULT_RSS_PER_TICKER))
+    rss_general: dict[str, str] = Field(default_factory=lambda: dict(DEFAULT_RSS_GENERAL))
+
+
+class LLMOptions(BaseModel):
+    # Bulk work (summarising news) uses a small model. The final assessment (Phase 4) can use a larger one.
+    summary_model: str = "claude-haiku-5-5"
+    max_tokens: int = 4000
+    # Position sizes and values are never sent to the model unless you turn this on (used from Phase 4).
+    share_position_sizes: bool = False
+
+
 class AppConfig(BaseModel):
     base_currency: str = "EUR"
+    news: NewsOptions = Field(default_factory=NewsOptions)
+    llm: LLMOptions = Field(default_factory=LLMOptions)
     market_data: MarketDataOptions = Field(default_factory=MarketDataOptions)
     # Revolut ticker → provider symbol, e.g. {SAP: SAP.DE}. Pinned entries skip auto-resolution.
     symbols: dict[str, str] = Field(default_factory=dict)

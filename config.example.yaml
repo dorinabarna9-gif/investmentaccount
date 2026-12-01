@@ -54,3 +54,20 @@ alerts:
 
 benchmark: "^GSPC"
 watchlist: []
+
+news:
+  lookback_days: 7
+  max_items_per_ticker: 8
+  cache_ttl_minutes: 15
+  use_finnhub: true             # needs FINNHUB_API_KEY in .env
+  rss_per_ticker:               # {symbol} is replaced with the ticker
+    nasdaq: "https://www.nasdaq.com/feed/rssoutbound?symbol={symbol}"
+    seekingalpha: "https://seekingalpha.com/api/sa/combined/{symbol}.xml"
+  rss_general:                  # market-wide feeds, filtered per company by name/ticker
+    investing.com: "https://www.investing.com/rss/news_25.rss"
+    bbc-business: "https://feeds.bbci.co.uk/news/business/rss.xml"
+
+llm:
+  summary_model: claude-haiku-5-5   # bulk news summaries; needs ANTHROPIC_API_KEY in .env
+  max_tokens: 4000
+  share_position_sizes: false       # your quantities and values are never sent to the model unless true

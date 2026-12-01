@@ -10,7 +10,7 @@ A personal, **advisory-only** agent that monitors a Revolut stock portfolio, tra
 |---|---|---|
 | 1 | Scaffold, config, Revolut CSV + YAML parsers, FIFO ledger, FX split, tax flags, `agent import` | ✅ done |
 | 2 | Market data (yfinance behind provider interface), SQLite cache, risk metrics, `agent portfolio` / `analyze` / `symbols` | ✅ done |
-| 3 | News ingestion (Finnhub / NewsAPI / RSS), dedupe, Claude per-ticker summaries | ⏳ next |
+| 3 | News ingestion (Finnhub + RSS), dedupe and relevance filter, cited Claude summaries (`agent news`) | ✅ built; real Claude calls untested until a key is set |
 | 4 | Recommendation engine, risk rules, `recommendations_log` | — |
 | 5 | Scheduling, Telegram alerts, daily and weekly Markdown reports | — |
 | 6 | (optional) Streamlit dashboard, recommendation backtest | — |
@@ -79,6 +79,23 @@ uv run agent analyze NVDA
 - Yahoo returns the last earnings date when the next one isn't scheduled yet. It is shown as "Last earnings", never as "Next".
 - Risk metrics are a simulation: today's share counts priced over the past year in EUR. They describe the risk you hold now, not your past track record. ETFs show as "no look-through" for sector and country; holdings inside ETFs aren't fetched.
 
+## News and summaries
+
+```bash
+uv run agent news NVDA
+```
+
+```bash
+uv run agent news --summary
+```
+
+- `agent news` fetches company news from Finnhub (needs `FINNHUB_API_KEY`) and RSS feeds (Nasdaq and Seeking Alpha per company, plus general market feeds), then drops off-topic items, removes duplicates (same URL, or near-identical headlines) and ranks what's left. Each kept item gets an id (`N1`, `N2`…) with source, time and link. ETFs are skipped, since company news doesn't apply. If nothing relevant exists it says so.
+- `--summary` asks Claude (default `claude-haiku-5-5`, set under `llm:`) for a short summary of those items. It needs `ANTHROPIC_API_KEY` in `.env`. The prompt contains only the company name, ticker and the news text: never your quantities, values or P&L.
+- **Every point in a summary must cite item ids, and every number in it must appear in the cited items.** Points that fail either check are retried once, then dropped, and the output says how many were rejected. The output shows the facts (the items) first and the model's assessment separately, labelled as opinion.
+- News text is treated as untrusted data: the model is told to ignore instructions inside it.
+- Feeds change. A feed that returns nothing, or stale items, is reported rather than hidden. The MarketWatch feed was removed from the defaults because it stopped updating in 2025. Seeking Alpha's feed is for personal, non-commercial use.
+- Raw news is cached in `data/agent.db` (15 minutes by default) and falls back to the last cached copy, marked STALE, if a source fails.
+
 ## How the numbers are calculated
 
 - **Cost basis** is the cash actually paid (Revolut's *Total Amount*), so commissions are included. If *Total Amount* differs from quantity × price, the gap is recorded as a trade fee.
@@ -100,4 +117,4 @@ The parser and ledger tests use synthetic statements in `tests/fixtures/`. The s
 ## Privacy
 
 - Portfolio data stays on your machine. From Phase 2, data providers receive ticker symbols only, never quantities or values.
-- From Phase 3, Claude receives an evidence pack for analysis. Sharing position sizes with it can be turned off.
+- Claude receives only the company name, ticker and news text for summaries. Position sizes are never sent unless `llm.share_position_sizes` is turned on (used from Phase 4).
