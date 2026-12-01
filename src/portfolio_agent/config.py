@@ -100,6 +100,7 @@ class LLMOptions(BaseModel):
     # Bulk work (summarising news) uses a small model. The final assessment (Phase 4) can use a larger one.
     summary_model: str = "claude-haiku-5-5"
     max_tokens: int = 4000
+    recommendation_model: str = "claude-sonnet-5-5"  # per-holding recommendation rationale (Phase 4)
     # Position sizes and values are never sent to the model unless you turn this on (used from Phase 4).
     share_position_sizes: bool = False
 

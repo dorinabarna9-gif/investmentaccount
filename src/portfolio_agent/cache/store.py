@@ -33,6 +33,20 @@ CREATE TABLE IF NOT EXISTS cache (
     fetched_at TEXT NOT NULL,
     payload TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS recommendations_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at TEXT NOT NULL,
+    ticker TEXT NOT NULL,
+    action TEXT NOT NULL,
+    confidence TEXT NOT NULL,
+    source TEXT NOT NULL,
+    model TEXT,
+    baseline TEXT NOT NULL,
+    price REAL,
+    price_as_of TEXT,
+    weight REAL,
+    payload TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS price_bars (
     symbol TEXT NOT NULL,
     date TEXT NOT NULL,
@@ -62,6 +76,30 @@ class Store:
             (key, provider, kind, symbol, fetched_at.isoformat(), payload),
         )
         self.conn.commit()
+
+    def log_recommendation(self, created_at: datetime, ticker: str, action: str, confidence: str, source: str,
+                           model: str | None, baseline: str, price: float | None, price_as_of: datetime | None,
+                           weight: float | None, payload: str) -> int:
+        """Append-only record of every recommendation, with the price at the time, for later backtesting."""
+        cur = self.conn.execute(
+            "INSERT INTO recommendations_log (created_at, ticker, action, confidence, source, model, baseline, "
+            "price, price_as_of, weight, payload) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            (created_at.isoformat(), ticker, action, confidence, source, model, baseline, price,
+             price_as_of.isoformat() if price_as_of else None, weight, payload))
+        self.conn.commit()
+        return int(cur.lastrowid or 0)
+
+    def recommendations(self, ticker: str | None = None, limit: int = 20) -> list[dict]:
+        q = ("SELECT id, created_at, ticker, action, confidence, source, model, baseline, price, price_as_of, "
+             "weight, payload FROM recommendations_log")
+        args: tuple = ()
+        if ticker:
+            q += " WHERE ticker = ?"
+            args = (ticker,)
+        rows = self.conn.execute(q + " ORDER BY id DESC LIMIT ?", (*args, limit)).fetchall()
+        keys = ("id", "created_at", "ticker", "action", "confidence", "source", "model", "baseline", "price",
+                "price_as_of", "weight", "payload")
+        return [dict(zip(keys, r, strict=True)) for r in rows]
 
     def archive_bars(self, h: PriceHistory) -> None:
         rows = [

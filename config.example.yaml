@@ -70,4 +70,5 @@ news:
 llm:
   summary_model: claude-haiku-5-5   # bulk news summaries; needs ANTHROPIC_API_KEY in .env
   max_tokens: 4000
-  share_position_sizes: false       # your quantities and values are never sent to the model unless true
+  recommendation_model: claude-sonnet-5-5   # per-holding Buy/Hold/Trim/Sell reasoning
+  share_position_sizes: false       # absolute quantities/values are never sent unless true (weights and % P&L always are)

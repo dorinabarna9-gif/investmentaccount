@@ -299,3 +299,42 @@ def render_news(console: Console, bundle, summary=None) -> None:
             if any(it.id in p.cites for p in [*summary.points, *summary.watch_items]):
                 console.print(escape(f"  [{it.id}] {it.source}, {it.published_at:%Y-%m-%d}: {it.url}"), style="dim")
     console.print()
+
+
+_ACTION_STYLE = {"Buy more": "green", "Hold": "white", "Trim": "yellow", "Sell": "red", "No call": "dim"}
+_SEV_STYLE = {"alert": "red", "review": "yellow", "info": "dim"}
+
+
+def render_recommendation(console: Console, rec) -> None:
+    """Rule flags and evidence first; the action and the model's reasoning labelled as opinion."""
+    style = _ACTION_STYLE.get(rec.action, "white")
+    console.print(f"[bold]{escape(rec.ticker)}[/bold] {escape(rec.name or '')}  →  [{style} bold]{rec.action}[/{style} bold]"
+                  f"  [dim](confidence: {rec.confidence}; {'model ' + escape(rec.model or '') if rec.source == 'model' else 'rules only'})[/dim]")
+    if rec.price is not None:
+        asof = f" as of {rec.price_as_of:%Y-%m-%d}" if rec.price_as_of else ""
+        w = f", weight {rec.weight * 100:.1f}%" if rec.weight is not None else ""
+        console.print(f"[dim]Price {rec.price:,.2f}{asof}{w}[/dim]")
+    for fl in rec.flags:
+        s = _SEV_STYLE.get(fl.severity, "white")
+        console.print(f"  [{s}]• [{fl.severity}] {escape(fl.text)}[/{s}]")
+    if rec.rationale:
+        label = "Reasoning (model opinion)" if rec.source == "model" else "Why (from your risk rules)"
+        console.print(f"  [bold]{label}[/bold]")
+        for p in rec.rationale:
+            cites = f" [{', '.join(p.cites)}]" if p.cites else ""
+            console.print(escape(f"    - {p.text}{cites}"))
+    if rec.risks:
+        console.print("  [bold]Risks[/bold]")
+        for p in rec.risks:
+            console.print(escape(f"    - {p.text} [{', '.join(p.cites)}]"))
+    if rec.would_change_if:
+        console.print(escape(f"  Would change if: {rec.would_change_if}"))
+    for n in rec.notes:
+        console.print(f"  [yellow]{escape(n)}[/yellow]")
+    cited = {c for p in [*rec.rationale, *rec.risks] for c in p.cites}
+    if cited:
+        console.print("  [dim]Evidence cited:[/dim]")
+        for e in rec.evidence:
+            if e["id"] in cited:
+                console.print(escape(f"    [{e['id']}] {e['text']}"), style="dim")
+    console.print()

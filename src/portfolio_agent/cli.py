@@ -357,6 +357,102 @@ def symbols(config: ConfigOpt = Path("config.yaml"), refresh: RefreshOpt = False
 
 
 @app.command()
+def recommend(
+    ticker: Annotated[str | None, typer.Argument(help="Ticker (default: every open position)")] = None,
+    no_llm: Annotated[bool, typer.Option("--no-llm", help="Rules only: no Claude call, no news")] = False,
+    no_log: Annotated[bool, typer.Option("--no-log", help="Do not save to recommendations_log")] = False,
+    config: ConfigOpt = Path("config.yaml"),
+    refresh: RefreshOpt = False,
+) -> None:
+    """Buy more / Hold / Trim / Sell per holding: your risk rules first, then Claude's cited reasoning."""
+    from portfolio_agent.assessment import assess
+    from portfolio_agent.config import Secrets
+    from portfolio_agent.llm import AnthropicLLM, LLMError
+    from portfolio_agent.recommend import build_facts, evaluate_rules, recommend_position
+    from portfolio_agent.render import render_recommendation
+
+    cfg = load_config(config)
+    pf = _load(None, None, config)
+    names = [ticker.upper()] if ticker else [p.ticker for p in pf.open_positions()]
+    if ticker and ticker.upper() not in {p.ticker for p in pf.open_positions()}:
+        console.print(f"[red]{escape(ticker.upper())} is not an open position.[/red] Use `agent analyze` for other tickers.")
+        raise typer.Exit(1)
+
+    llm = None
+    if not no_llm:
+        key = Secrets().anthropic_api_key
+        if not key:
+            console.print("[yellow]No ANTHROPIC_API_KEY: showing rule-based results only.[/yellow]")
+        else:
+            llm = AnthropicLLM(key.get_secret_value(), cfg.llm.recommendation_model, cfg.llm.max_tokens)
+
+    provider = _provider(config, refresh)
+    with console.status("Fetching market data…"):
+        a = assess(pf, cfg, provider, include_macro=False)
+    flags_tax = tax_flags(pf, holding_thresholds_days=tuple(cfg.tax.holding_period_thresholds_days),
+                          lookahead_days=cfg.tax.lookahead_days)
+    service = _news_service(cfg, config, refresh) if llm else None
+    store = _store(cfg)
+    tin = tout = 0
+    for t in names:
+        f = build_facts(pf, a, t, cfg.market_data.max_price_age_days, flags_tax)
+        if f is None:
+            continue
+        rule_flags = evaluate_rules(f, cfg.risk, cfg.profile)
+        items = []
+        if llm and service and not f.is_etf and f.symbol and f.price is not None:
+            with console.status(f"News for {t}…"):
+                items = service.collect(t, f.symbol.replace("-", "."), f.name, cfg.news.lookback_days,
+                                        cfg.news.max_items_per_ticker).items
+        try:
+            with console.status(f"Assessing {t}…"):
+                rec = recommend_position(f, rule_flags, items, cfg.profile, llm, cfg.llm, cfg.base_currency)
+        except LLMError as exc:
+            console.print(f"[red]{escape(t)}: model call failed ({escape(str(exc))}); showing rules only.[/red]")
+            rec = recommend_position(f, rule_flags, items, cfg.profile, None, cfg.llm, cfg.base_currency)
+        tin, tout = tin + rec.input_tokens, tout + rec.output_tokens
+        render_recommendation(console, rec)
+        if not no_log:
+            store.log_recommendation(rec.generated_at, rec.ticker, rec.action, rec.confidence, rec.source, rec.model,
+                                     rec.baseline, rec.price, rec.price_as_of, rec.weight, rec.model_dump_json())
+    if tin:
+        console.print(f"[dim]Claude usage: {tin:,} input + {tout:,} output tokens ({cfg.llm.recommendation_model}).[/dim]")
+    if not no_log:
+        console.print(f"[dim]Saved to recommendations_log in {cfg.market_data.db_path}. See `agent history`.[/dim]")
+    console.print("[dim]Your own risk rules decide what is allowed; the model only reasons within them. "
+                  "Nothing here is ever executed.[/dim]")
+    console.print(f"[dim italic]{DISCLAIMER}[/dim italic]")
+
+
+def _store(cfg):
+    from portfolio_agent.cache import Store
+
+    return Store(cfg.market_data.db_path)
+
+
+@app.command()
+def history(
+    ticker: Annotated[str | None, typer.Argument(help="Filter by ticker")] = None,
+    limit: Annotated[int, typer.Option("--limit", "-n")] = 20,
+    config: ConfigOpt = Path("config.yaml"),
+) -> None:
+    """Past recommendations from the log, newest first."""
+    cfg = load_config(config)
+    rows = _store(cfg).recommendations(ticker.upper() if ticker else None, limit)
+    if not rows:
+        console.print("No recommendations logged yet. Run `agent recommend`.")
+        return
+    t = Table(title="Recommendation log")
+    for col in ("#", "When (UTC)", "Ticker", "Action", "Conf.", "By", "Price", "Weight"):
+        t.add_column(col)
+    for r in rows:
+        t.add_row(str(r["id"]), r["created_at"][:16].replace("T", " "), r["ticker"], r["action"], r["confidence"],
+                  r["model"] or "rules", "n/a" if r["price"] is None else f"{r['price']:,.2f}",
+                  "n/a" if r["weight"] is None else f"{r['weight'] * 100:.1f}%")
+    console.print(t)
+
+
+@app.command()
 def briefing() -> None:
     """Daily Markdown briefing (Phase 5)."""
     _not_yet(5)

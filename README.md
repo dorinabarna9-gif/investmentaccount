@@ -11,7 +11,7 @@ A personal, **advisory-only** agent that monitors a Revolut stock portfolio, tra
 | 1 | Scaffold, config, Revolut CSV + YAML parsers, FIFO ledger, FX split, tax flags, `agent import` | ✅ done |
 | 2 | Market data (yfinance behind provider interface), SQLite cache, risk metrics, `agent portfolio` / `analyze` / `symbols` | ✅ done |
 | 3 | News ingestion (Finnhub + RSS), dedupe and relevance filter, cited Claude summaries (`agent news`) | ✅ built; real Claude calls untested until a key is set |
-| 4 | Recommendation engine, risk rules, `recommendations_log` | — |
+| 4 | Risk rules, cited Buy more / Hold / Trim / Sell recommendations, `recommendations_log` (`agent recommend`, `agent history`) | ✅ built; real Claude calls untested until a key is set |
 | 5 | Scheduling, Telegram alerts, daily and weekly Markdown reports | — |
 | 6 | (optional) Streamlit dashboard, recommendation backtest | — |
 
@@ -95,6 +95,27 @@ uv run agent news --summary
 - News text is treated as untrusted data: the model is told to ignore instructions inside it.
 - Feeds change. A feed that returns nothing, or stale items, is reported rather than hidden. The MarketWatch feed was removed from the defaults because it stopped updating in 2025. Seeking Alpha's feed is for personal, non-commercial use.
 - Raw news is cached in `data/agent.db` (15 minutes by default) and falls back to the last cached copy, marked STALE, if a source fails.
+
+## Recommendations
+
+```bash
+uv run agent recommend
+```
+
+```bash
+uv run agent recommend NVDA --no-llm
+```
+
+```bash
+uv run agent history
+```
+
+- **Your rules come first.** `risk:` limits (position, ETF, sector, currency, stop-loss, drawdown reviews, big moves, volume spikes, earnings window) and `profile:` exclusions are checked in code. A rule can forbid *Buy more* or set a cautious baseline (over the position cap → *Trim* or *Sell*; past stop-loss → *Sell*). The model cannot override them: if it picks a disallowed action, the baseline is used and the output says so.
+- **Claude reasons inside those limits** (`llm.recommendation_model`, default `claude-sonnet-5-5`). It gets numbered evidence (F1… computed facts and your rule flags, N1… news headlines) and must cite ids. Every number in a point must appear in the cited evidence, or the point is retried once and then dropped. If nothing survives, you get the rule-based baseline, labelled "rules only".
+- **No call on bad data.** If the price is missing or stale, the result is *No call*.
+- `--no-llm` skips the model and news entirely. Without `ANTHROPIC_API_KEY` it falls back to this automatically.
+- Every run is appended to `recommendations_log` (action, confidence, model, price and date, weight, full evidence) for later backtesting. `--no-log` skips it.
+- Privacy: the model sees weights and % versus cost, never quantities or EUR values unless `llm.share_position_sizes: true`.
 
 ## How the numbers are calculated
 
