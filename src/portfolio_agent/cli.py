@@ -534,5 +534,52 @@ def watch(
         time.sleep(minutes * 60)
 
 
+@app.command()
+def backtest(
+    horizons: Annotated[str, typer.Option("--horizons", help="Comma-separated days")] = "5,20,60",
+    config: ConfigOpt = Path("config.yaml"),
+) -> None:
+    """How past recommendations did afterwards (vs benchmark), from recommendations_log and the price archive."""
+    from portfolio_agent.cache import Store
+    from portfolio_agent.reco.backtest import backtest as run_backtest
+
+    cfg = load_config(config)
+    hz = tuple(int(x) for x in horizons.split(","))
+    res = run_backtest(Store(cfg.market_data.db_path), hz, cfg.benchmark)
+    rows = res.summary()
+    if not rows:
+        console.print("Nothing to evaluate yet: a horizon must fully elapse after a logged recommendation "
+                      "(run `agent recommend` regularly, e.g. via `agent watch`).")
+    else:
+        t = Table(title=f"Recommendation outcomes (price return, benchmark {cfg.benchmark})")
+        for col in ("Action", "Days", "N", "Avg return", "Avg vs benchmark", "Hit rate"):
+            t.add_column(col, justify="right" if col != "Action" else "left")
+        for r in rows:
+            t.add_row(r["action"], str(r["horizon"]), str(r["n"]), f"{r['avg_return'] * 100:+.1f}%",
+                      "n/a" if r["avg_excess"] is None else f"{r['avg_excess'] * 100:+.1f}%",
+                      "n/a" if r["hit_rate"] is None else f"{r['hit_rate'] * 100:.0f}%")
+        console.print(t)
+        console.print("[dim]Hit = Buy more then price rose, or Trim/Sell then price fell. Local-currency prices, "
+                      "no FX. Small samples are anecdotes, not evidence.[/dim]")
+    if res.skipped:
+        console.print("[dim]Skipped: " + ", ".join(f"{k} ({v})" for k, v in res.skipped.items()) + "[/dim]")
+    console.print(f"[dim italic]{DISCLAIMER}[/dim italic]")
+
+
+@app.command()
+def dashboard(port: Annotated[int, typer.Option("--port")] = 8501) -> None:
+    """Open the read-only local dashboard (needs `uv sync --extra dashboard`)."""
+    import importlib.util
+    import subprocess
+    import sys
+
+    if importlib.util.find_spec("streamlit") is None:
+        console.print("[red]Streamlit is not installed.[/red] Run: uv sync --extra dashboard")
+        raise typer.Exit(1)
+    app_path = Path(__file__).parent / "dashboard" / "app.py"
+    raise typer.Exit(subprocess.call([sys.executable, "-m", "streamlit", "run", str(app_path),
+                                      "--server.port", str(port), "--server.address", "127.0.0.1"]))
+
+
 if __name__ == "__main__":
     app()

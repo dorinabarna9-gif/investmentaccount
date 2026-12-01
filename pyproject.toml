@@ -20,6 +20,11 @@ dependencies = [
 [project.scripts]
 agent = "portfolio_agent.cli:app"
 
+[project.optional-dependencies]
+dashboard = [
+    "streamlit>=1.40",
+]
+
 [dependency-groups]
 dev = ["pytest>=8.2"]
 

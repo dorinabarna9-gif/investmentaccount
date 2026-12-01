@@ -23,6 +23,7 @@ class PositionFacts:
     """Everything the rules look at for one holding. Fractions: 0.2 = 20%. None = not available."""
 
     ticker: str
+    symbol: str | None = None                 # provider symbol, so the log can be matched to archived prices
     is_etf: bool = False
     sector: str | None = None
     weight: float | None = None

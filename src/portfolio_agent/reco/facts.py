@@ -29,7 +29,7 @@ def build_facts(a: Assessment, pf: Portfolio, cfg: AppConfig,
         stale = any(f"{t}:" in i and "stale" in i for i in a.issues) or (h is not None and h.stale)
         price = float(v.price_local) if v.price_local is not None else None
         out.append(PositionFacts(
-            ticker=t, is_etf=is_etf, sector=sector,
+            ticker=t, symbol=a.resolutions[t].symbol if t in a.resolutions else None, is_etf=is_etf, sector=sector,
             weight=float(v.weight) if v.weight is not None else None,
             sector_weight=a.allocation["sector"].get(sector) if sector else None,
             pnl_vs_cost=(float(v.unrealised_pnl_local / v.cost_basis_local)

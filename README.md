@@ -13,7 +13,7 @@ A personal, **advisory-only** agent that monitors a Revolut stock portfolio, tra
 | 3 | News ingestion (Finnhub + RSS), dedupe and relevance filter, cited Claude summaries (`agent news`) | ✅ done, checked against the live API |
 | 4 | Recommendation engine, risk rules, `recommendations_log` (`agent recommend`, `agent history`) | ✅ done |
 | 5 | Scheduling (`agent watch`), Telegram alerts, daily and weekly Markdown reports (`agent briefing`) | ✅ done; Telegram delivery untested without a bot token |
-| 6 | (optional) Streamlit dashboard, recommendation backtest | — |
+| 6 | Recommendation backtest (`agent backtest`) and read-only Streamlit dashboard (`agent dashboard`) | ✅ done |
 
 ## Setup
 
@@ -136,6 +136,24 @@ uv run agent watch --once
 - **Alerts** are rule flags of alert or warn severity, plus big moves. The same alert isn't repeated within `alerts.cooldown_hours`, and an alert is only recorded as sent after delivery succeeds. Messages contain tickers and rule text only, never quantities or values.
 - **Telegram:** create a bot with @BotFather, put `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` in `.env`. Without them (or with `alerts.channel: terminal`) alerts print in the terminal.
 - **Scheduling:** `agent watch` loops every `alerts.watch_interval_minutes` and survives network errors. For a managed schedule use cron or systemd with `--once`, for example `0 8 * * 1-5 cd /path && uv run agent briefing --send` and `0 9 * * 1 cd /path && uv run agent briefing --weekly --send`.
+
+## Backtest and dashboard
+
+```bash
+uv run agent backtest
+```
+
+```bash
+uv sync --extra dashboard
+```
+
+```bash
+uv run agent dashboard
+```
+
+- `backtest` scores logged recommendations against the price archive: return over 5, 20 and 60 days after each recommendation (`--horizons` to change), the excess over the benchmark, and a hit rate (Buy more then price rose; Trim or Sell then price fell). Hold has no direction, so only its average return shows.
+- Only recommendations whose horizon has fully elapsed count, one per ticker per day. Rows logged before symbols were recorded, or without archived prices, are listed as skipped, not guessed. Prices are local-currency adjusted closes with no FX. Treat small samples as anecdotes. It needs `agent recommend` or `agent watch` to have been running for a while.
+- `dashboard` is read-only and local (127.0.0.1): latest recommendations and history, archived price charts, backtest results and saved reports. It reads the database and `reports/` and fetches nothing.
 
 ## How the numbers are calculated
 
