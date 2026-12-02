@@ -14,14 +14,17 @@ Cost: a Hetzner CX22 (2 vCPU, 4 GB) is about 4-5 EUR a month. Tailscale's free p
    - SSH key: add your computer's public key (`~/.ssh/id_ed25519.pub`). Don't use a root password.
    - Firewall: create one that allows only inbound TCP 22 for now (you'll remove it in step 6).
    - Optional: enable Backups (+20%) for whole-server snapshots, on top of the app's own nightly backup.
-3. **Bootstrap.** From your computer:
+3. **Bootstrap.** The repo is private, so copy the script up from your computer (inside your checkout):
+
+   ```bash
+   scp deploy/bootstrap.sh root@SERVER_IP:
+   ```
+
+   Then log in and run it:
 
    ```bash
    ssh root@SERVER_IP
    ```
-
-   The repo is private, so copy the script up from your computer first
-   (`scp deploy/bootstrap.sh root@SERVER_IP:`), then on the server run:
 
    ```bash
    bash bootstrap.sh
