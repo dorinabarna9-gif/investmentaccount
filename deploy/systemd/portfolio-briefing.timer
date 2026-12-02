@@ -1,0 +1,9 @@
+[Unit]
+Description=Daily briefing on weekdays at 07:40 (server time zone)
+
+[Timer]
+OnCalendar=Mon..Fri 07:40
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,8 @@
+[Unit]
+Description=Portfolio agent: nightly backup of the SQLite database and your files
+
+[Service]
+Type=oneshot
+User=@USER@
+WorkingDirectory=@APP_DIR@
+ExecStart=/home/@USER@/.local/bin/uv run --no-dev agent backup --keep 14

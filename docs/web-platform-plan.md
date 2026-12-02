@@ -37,6 +37,6 @@ Pages whose engine doesn't exist yet show an honest empty state, never sample da
 | Fly.io | ~2-5 USD/month | managed TLS, volume for SQLite, scheduled machines | public URL (password only), more moving parts |
 | Railway / Render | ~5-7 USD/month | simplest deploys | persistent disk and cron are paid add-ons; Render's free tier sleeps |
 
-**Recommendation:** a small VPS reachable only over Tailscale. For one person's private financial data, not
+**Chosen:** a small VPS reachable only over Tailscale (see `deploy/README.md`). For one person's private financial data, not
 having a public URL at all beats any password, SQLite and cron just work, and the cost is the lowest of the
 always-on options.

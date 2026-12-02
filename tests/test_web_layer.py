@@ -104,3 +104,30 @@ def test_telegram_chunks_split_on_lines() -> None:
     text = "\n".join(f"line {i} " + "x" * 50 for i in range(200))
     parts = chunks(text, limit=1000)
     assert all(len(p) <= 1000 for p in parts) and "".join(parts) == text
+
+
+def test_backup_rotates_and_never_copies_env(tmp_path, monkeypatch) -> None:
+    import sqlite3
+
+    from typer.testing import CliRunner
+
+    from portfolio_agent.cli import app as cli
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "data").mkdir()
+    with sqlite3.connect(tmp_path / "data/agent.db") as con:
+        con.execute("CREATE TABLE t (x)")
+        con.execute("INSERT INTO t VALUES (1)")
+    (tmp_path / "data/statement.csv").write_text("x")
+    (tmp_path / "investor_profile.yaml").write_text("investor: {capital_eur: 1}\n")
+    (tmp_path / ".env").write_text("APP_PASSWORD=secret\n")
+    for _ in range(3):
+        r = CliRunner().invoke(cli, ["backup", "--keep", "2"])
+        assert r.exit_code == 0, r.output
+        time.sleep(1.05)
+    folders = sorted((tmp_path / "data/backups").iterdir())
+    assert len(folders) == 2
+    names = {p.name for p in folders[-1].iterdir()}
+    assert {"agent.db", "statement.csv", "investor_profile.yaml"} <= names and ".env" not in names
+    with sqlite3.connect(folders[-1] / "agent.db") as con:
+        assert con.execute("SELECT x FROM t").fetchone() == (1,)

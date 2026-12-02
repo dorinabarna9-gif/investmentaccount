@@ -422,6 +422,35 @@ def alerts(
 
 
 @app.command()
+def backup(
+    keep: Annotated[int, typer.Option(help="How many nightly backups to keep")] = 14,
+    dest: Annotated[Path, typer.Option(help="Backup folder")] = Path("data/backups"),
+    config: ConfigOpt = Path("config.yaml"),
+) -> None:
+    """Snapshot the database (safe while the app runs), statements, config and profile. Never copies .env."""
+    import shutil
+    import sqlite3
+
+    from portfolio_agent.services.context import profile_path
+
+    cfg = load_config(config)
+    stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
+    folder = dest / stamp
+    folder.mkdir(parents=True, exist_ok=False)
+    db = Path(cfg.market_data.db_path)
+    if db.exists():
+        with sqlite3.connect(db) as src, sqlite3.connect(folder / db.name) as out:
+            src.backup(out)
+    for f in [*cfg.portfolio.paths, str(config), str(profile_path(config))]:
+        if Path(f).exists():
+            shutil.copy2(f, folder / Path(f).name)
+    olds = sorted(p for p in dest.iterdir() if p.is_dir())
+    for old in olds[:-keep] if keep > 0 else []:
+        shutil.rmtree(old)
+    console.print(f"Backup written to {escape(str(folder))} ({len(list(folder.iterdir()))} files); kept {min(len(olds), keep)}.")
+
+
+@app.command()
 def serve(
     host: Annotated[str, typer.Option(help="Interface to listen on. Keep 127.0.0.1 unless behind Tailscale/VPN")] = "127.0.0.1",
     port: Annotated[int, typer.Option(help="Web UI port")] = 8501,
