@@ -432,8 +432,65 @@ def page_holding() -> None:
 
 
 def page_discovery() -> None:
-    coming("Discovery", 4, "Ranked ideas with the buy case, valuation, risks, a EUR position size and the "
-           "“considered and rejected” list.", "the stage 1 EDGAR code, which is not in this repository yet")
+    st.title("Discovery")
+    st.caption("New ideas that fit your investor profile. Advisory only: nothing is bought for you.")
+    try:
+        run = api("GET", "/api/discovery")["run"]
+    except ApiError as exc:
+        st.error(exc.detail)
+        footer()
+        return
+    if not run:
+        st.info("No discovery run yet. Run `agent discover` on the server (or wait for the weekly timer).")
+        footer()
+        return
+    st.caption(f"Run {run['generated_at'][:16].replace('T', ' ')} UTC · {run['considered']} names from the "
+               f"{run['universe_source']}")
+    for n in run["notes"]:
+        st.warning(n)
+    if not run["ideas"]:
+        st.info("Nothing fits your profile well enough this time. Holding what you have is fine.")
+    for i in run["ideas"]:
+        call = f"{i['verdict']} · {i['conviction']} conviction" if i.get("verdict") else "screen only, not reviewed"
+        with st.expander(f"{i['rank']}. {i['name'] or i['symbol']} ({i['symbol']}) · {i['lane']} · {call} · "
+                         f"about {i['sizing']['eur']:,.0f} EUR", expanded=i["rank"] == 1):
+            st.caption(f"{i.get('sector') or ''} · {i.get('country') or ''} · theme {i.get('theme') or 'none'} · "
+                       f"evidence: {i.get('evidence_depth') or ''} · score {i['score']:.2f}")
+            st.dataframe(pd.DataFrame([i["factors"]]), hide_index=True, width="stretch")
+            if i["sizing"].get("note"):
+                st.warning("Size: " + i["sizing"]["note"])
+            c = i.get("case")
+            if not c:
+                st.info("No buy case: ranked by the screen only.")
+                continue
+
+            def cl(x: dict) -> str:
+                return f"{x['text']} [{', '.join(x['cites'])}]"
+
+            st.markdown(f"**Buy case.** {cl(c['buy_case'])}")
+            st.markdown(f"**What must happen** (for your target range; not a forecast). {cl(c['what_must_happen'])}")
+            st.markdown(f"**Valuation: {c['valuation_view']}**\n" + "\n".join(f"- {cl(v)}" for v in c["valuation"]))
+            st.markdown("**Risks**\n" + "\n".join(f"- {cl(v)}" for v in c["risks"]))
+            st.markdown(f"**Case against.** {cl(c['counter_argument'])}")
+            st.markdown(f"**Portfolio fit.** {c['portfolio_fit']}")
+            if c.get("replaces"):
+                st.markdown(f"**Would replace.** {c['replaces']}")
+            t = c["thesis"]
+            st.markdown(f"**Draft thesis** ({t['horizon']}). {t['why_own']}\n\n"
+                        + "\n".join(f"- must remain true: {x}" for x in t["must_remain_true"]) + "\n"
+                        + "\n".join(f"- would prove wrong: {x}" for x in t["would_prove_wrong"]))
+            if i.get("panel"):
+                st.markdown("**Analyst panel:** " + "; ".join(
+                    f"{v['title']} {v['leaning'] or 'no view'} ({v['confidence'] or '-'})" for v in i["panel"]["views"]))
+            gaps = c.get("data_limitations", []) + i.get("data_gaps", [])
+            if gaps:
+                st.caption("Data limitations: " + "; ".join(gaps))
+            st.caption(f"Keep it: `agent discover --adopt {i['symbol']}` saves the draft thesis for review.")
+    st.subheader(f"Considered and rejected ({len(run['rejected'])})")
+    if run["rejected"]:
+        st.dataframe(pd.DataFrame(run["rejected"])[["symbol", "name", "stage", "reason"]], hide_index=True,
+                     width="stretch")
+    footer()
 
 
 def page_track() -> None:

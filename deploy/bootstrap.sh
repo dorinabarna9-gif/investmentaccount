@@ -78,12 +78,12 @@ if [ ! -f "$ENV_FILE" ]; then
 fi
 sudo -iu "$APP_USER" mkdir -p "$APP_DIR/data/backups"
 
-say "systemd: web app, daily briefing, nightly backup"
+say "systemd: web app, daily briefing, weekly discovery, nightly backup"
 for unit in "$APP_DIR"/deploy/systemd/*; do
   sed -e "s#@USER@#${APP_USER}#g" -e "s#@APP_DIR@#${APP_DIR}#g" "$unit" > "/etc/systemd/system/$(basename "$unit")"
 done
 systemctl daemon-reload
-systemctl enable --now portfolio-backup.timer portfolio-briefing.timer
+systemctl enable --now portfolio-backup.timer portfolio-briefing.timer portfolio-discovery.timer
 systemctl enable portfolio-agent.service
 
 say "Expose the web app inside your tailnet only (HTTPS, never public)"

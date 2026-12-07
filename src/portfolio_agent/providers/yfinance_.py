@@ -179,3 +179,37 @@ class YFinanceProvider:
             pass
         return Financials(symbol=symbol, source=self.name, fetched_at=now_utc(), currency=ccy, annual=annual,
                           quarterly=quarterly, estimates=estimates)
+
+    def screen(self, regions: list[str], min_market_cap: float, max_market_cap: float | None = None,
+               size: int = 250) -> list[dict[str, Any]]:
+        """Listed equities in `regions` (Yahoo region codes, e.g. 'us', 'de') above a market cap, largest first.
+
+        Yahoo's screener is unofficial: it pages at 250 and its market cap is in the listing's currency, so callers
+        treat the floor as a coarse pre-filter and check size again from the profile.
+        """
+        from yfinance import EquityQuery as Q
+
+        parts = [Q("is-in", ["region", *regions]), Q("gt", ["intradaymarketcap", min_market_cap])]
+        if max_market_cap is not None:
+            parts.append(Q("lt", ["intradaymarketcap", max_market_cap]))
+        query = Q("and", parts)
+        out: list[dict[str, Any]] = []
+        offset = 0
+        while len(out) < size:
+            try:
+                res = self._yf.screen(query, offset=offset, size=min(250, size - len(out)),
+                                      sortField="intradaymarketcap", sortAsc=False)
+            except Exception as exc:
+                raise DataUnavailable(f"screener: {type(exc).__name__}: {exc}") from exc
+            quotes = (res or {}).get("quotes") or []
+            for q in quotes:
+                if q.get("symbol"):
+                    out.append({"symbol": q["symbol"], "name": q.get("longName") or q.get("shortName"),
+                                "market_cap": q.get("marketCap"), "currency": q.get("currency"),
+                                "quote_type": q.get("quoteType")})
+            if len(quotes) < 250:
+                break
+            offset += len(quotes)
+        if not out:
+            raise DataUnavailable("screener returned no results")
+        return out[:size]

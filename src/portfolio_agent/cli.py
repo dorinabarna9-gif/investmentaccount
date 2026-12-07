@@ -908,5 +908,171 @@ def backtest(
     console.print(f"[dim italic]{DISCLAIMER}[/dim italic]")
 
 
+def _show_idea(idea: dict) -> None:
+    """The full case for one idea."""
+    console.print(f"[bold]{escape(idea['name'] or idea['symbol'])} ({escape(idea['symbol'])})[/bold]  "
+                  f"{idea['lane']} · {idea.get('verdict') or 'not reviewed'}"
+                  f"{', ' + idea['conviction'] + ' conviction' if idea.get('conviction') else ''} · "
+                  f"about {idea['sizing']['eur']:,.0f} EUR ({idea['sizing']['weight']:.0%})")
+    console.print(f"[dim]{escape(idea.get('sector') or '')} · {escape(idea.get('country') or '')} · theme "
+                  f"{escape(idea.get('theme') or 'none')} · evidence: {escape(idea.get('evidence_depth') or '')} · "
+                  f"score {idea['score']:.2f} ({', '.join(f'{k} {v:.2f}' for k, v in idea['factors'].items())})[/dim]")
+    if idea["sizing"].get("note"):
+        console.print(f"[yellow]Size: {escape(idea['sizing']['note'])}[/yellow]")
+    c = idea.get("case")
+    if not c:
+        console.print("No buy case: this idea was ranked by the screen only (dry run or no Claude key).")
+        return
+
+    def cl(x: dict) -> str:
+        return f"{x['text']} [{', '.join(x['cites'])}]"
+
+    console.print(f"\n[bold]Buy case[/bold]\n{escape(cl(c['buy_case']))}")
+    console.print(f"\n[bold]What must happen[/bold] (for a return in your target range; not a forecast)\n"
+                  f"{escape(cl(c['what_must_happen']))}")
+    console.print(f"\n[bold]Valuation: {c['valuation_view']}[/bold]")
+    for v in c["valuation"]:
+        console.print(escape(f"  • {cl(v)}"))
+    console.print("\n[bold]Risks[/bold]")
+    for v in c["risks"]:
+        console.print(escape(f"  • {cl(v)}"))
+    console.print(f"\n[bold]Case against[/bold]\n{escape(cl(c['counter_argument']))}")
+    console.print(f"\n[bold]Portfolio fit[/bold]\n{escape(c['portfolio_fit'])}")
+    if c.get("replaces"):
+        console.print(f"[bold]Would replace[/bold]: {escape(c['replaces'])}")
+    t = c["thesis"]
+    console.print(f"\n[bold]Draft thesis[/bold] ({escape(t['horizon'])})\n{escape(t['why_own'])}")
+    for x in t["must_remain_true"]:
+        console.print(escape(f"  ✓ {x}"))
+    for x in t["would_prove_wrong"]:
+        console.print(escape(f"  ✗ {x}"))
+    if idea.get("panel"):
+        console.print("\n[bold]Analyst panel[/bold]")
+        for v in idea["panel"]["views"]:
+            console.print(escape(f"  {v['title']}: {v['leaning'] or 'no view'} ({v['confidence'] or '-'})"))
+    gaps = c.get("data_limitations", []) + idea.get("data_gaps", [])
+    if gaps:
+        console.print("\n[bold]Data limitations[/bold]")
+        for g in gaps:
+            console.print(f"[yellow]  • {escape(g)}[/yellow]")
+    console.print("\n[bold]Evidence[/bold]")
+    for e in c.get("evidence", []):
+        console.print(escape(f"  {e['id']} ({e['source']}, {e['as_of']}): {e['text'][:160]}"), style="dim")
+
+
+@app.command()
+def discover(
+    report: Annotated[str | None, typer.Option("--report", help="Show the full case for one idea from the last run")]
+    = None,
+    adopt: Annotated[str | None, typer.Option("--adopt", help="Copy an idea's draft thesis into your theses")] = None,
+    as_ticker: Annotated[str | None, typer.Option("--as", help="With --adopt: your Revolut ticker for it")] = None,
+    dry_run: Annotated[bool, typer.Option("--dry-run", help="Screen and score only; no Claude calls")] = False,
+    last: Annotated[bool, typer.Option("--last", help="Show the last run instead of starting a new one")] = False,
+    send: Annotated[bool, typer.Option("--send", help="Send the short digest to Telegram")] = False,
+    config: ConfigOpt = Path("config.yaml"),
+    refresh: RefreshOpt = False,
+) -> None:
+    """New ideas that fit investor_profile.yaml: screen, score, then a buy case from the analyst panel."""
+    from portfolio_agent.cache import Store
+    from portfolio_agent.discovery import service as disc
+
+    cfg = load_config(config)
+    store = Store(cfg.market_data.db_path)
+    if report or adopt:
+        run = disc.latest_run(store)
+        sym = report or adopt
+        idea = disc.find_idea(run, sym)
+        if idea is None:
+            console.print(f"[red]{escape(sym.upper())} is not an idea in the last discovery run.[/red]")
+            raise typer.Exit(1)
+        if report:
+            _show_idea(idea)
+            console.print(f"\n[dim italic]{DISCLAIMER}[/dim italic]")
+            return
+        try:
+            v = disc.adopt(store, idea, as_ticker)
+        except ValueError as exc:
+            console.print(f"[red]{escape(str(exc))}[/red]")
+            raise typer.Exit(1) from None
+        console.print(f"Saved the draft thesis for {escape(v.ticker)} as v{v.version} ({v.status}). Check it with "
+                      f"`agent thesis {escape(v.ticker)}`. Nothing was bought.")
+        return
+
+    if last:
+        d = disc.latest_run(store)
+        if d is None:
+            console.print("No discovery run yet. Run `agent discover`.")
+            raise typer.Exit(1)
+    else:
+        from portfolio_agent.assessment import assess
+        from portfolio_agent.risk_review import build_risk_review
+
+        pf = _load(None, None, config)
+        provider = _provider(config, refresh)
+        with console.status("Reading your portfolio…"):
+            a = assess(pf, cfg, provider, include_macro=False)
+            try:
+                rr = build_risk_review(pf, cfg, provider, a)
+            except Exception as exc:  # the stress check is optional for sizing
+                console.print(f"[dim]stress check unavailable ({escape(str(exc)[:80])})[/dim]")
+                rr = None
+        holdings = disc.holdings_from(a, pf, rr)
+        llm = None if dry_run else _review_llm(cfg)
+        panel_llm = None if dry_run else _panel_llm(cfg)
+        registry, edgar = _research(cfg, store)
+
+        def news_for(c):
+            return _holding_news(cfg, config, refresh, c.symbol, c.symbol, c.name)
+
+        with console.status("Discovery…") as status:
+            run = disc.run_discovery(cfg, provider, store, holdings, llm=llm, panel_llm=panel_llm, news_for=news_for,
+                                     edgar=edgar, registry=registry, dry_run=dry_run,
+                                     progress=lambda m: status.update(m))
+        d = run.to_dict()
+        d["id"] = run.id
+        if run.input_tokens:
+            console.print(f"[dim]Claude usage: {run.input_tokens:,} input + {run.output_tokens:,} output tokens.[/dim]")
+
+    table = Table(title=f"Discovery {d['generated_at'][:10]}: {d['considered']} names from the {d['universe_source']}")
+    for col in ("#", "Idea", "Lane", "Call", "Score", "Size (EUR)", "Why"):
+        table.add_column(col)
+    for i in d["ideas"]:
+        why = (i["case"]["buy_case"]["text"][:110] + "…") if i.get("case") else ", ".join(
+            f"{k} {v:.2f}" for k, v in i["factors"].items())
+        call = f"{i['verdict']} ({i['conviction']})" if i.get("verdict") else "not reviewed"
+        table.add_row(str(i["rank"]), escape(f"{i['name'] or i['symbol']} ({i['symbol']})"), i["lane"], call,
+                      f"{i['score']:.2f}", f"{i['sizing']['eur']:,.0f}", escape(why))
+    console.print(table)
+    if not d["ideas"]:
+        console.print("Nothing fits your profile well enough this time. Holding what you have is fine.")
+    rej = d["rejected"]
+    if rej:
+        by_stage: dict[str, list] = {}
+        for r in rej:
+            by_stage.setdefault(r["stage"], []).append(r)
+        console.print(f"\n[bold]Considered and rejected ({len(rej)})[/bold]")
+        for stage in ("panel", "checks", "financials", "memory", "rank"):
+            for r in by_stage.get(stage, []):
+                console.print(escape(f"  • {r['name'] or r['symbol']} ({r['symbol']}), {stage}: {r['reason'][:140]}"))
+        n_cheap = sum(len(by_stage.get(s, [])) for s in ("filter", "score"))
+        if n_cheap:
+            console.print(f"[dim]  + {n_cheap} cut by the profile filters or the score (see the web app for "
+                          "each reason)[/dim]")
+    for n in d["notes"]:
+        console.print(f"[yellow]• {escape(n)}[/yellow]")
+    console.print("[dim]Full case: agent discover --report TICKER · keep an idea: agent discover --adopt TICKER[/dim]")
+    if send:
+        from portfolio_agent.services.telegram import TelegramError
+        from portfolio_agent.services.telegram import send as tg_send
+
+        try:
+            tg_send(disc.digest(d) + "\n\nInformational only, not financial advice.")
+            console.print("[green]Sent the digest to Telegram.[/green]")
+        except TelegramError as exc:
+            console.print(f"[red]Telegram: {escape(str(exc))}[/red]")
+            raise typer.Exit(1) from None
+    console.print(f"\n[dim italic]{DISCLAIMER}[/dim italic]")
+
+
 if __name__ == "__main__":
     app()

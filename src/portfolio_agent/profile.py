@@ -130,6 +130,25 @@ class Limits(BaseModel):
     earnings_warning_days: int = 5            # info flag when earnings are this close
 
 
+class DiscoverySettings(BaseModel):
+    """How discovery searches for new ideas. NOT stated in the user's profile: labelled defaults, overridable
+    under an optional `discovery:` key. Fractions: 0.10 = 10%. Amounts in EUR."""
+
+    cadence: str = "weekly"                  # weekly digest; `agent discover` runs on demand
+    include_etfs: bool = False               # stocks only in the first version
+    core_min_market_cap_eur: float = 10e9    # "mainly large, profitable companies"
+    speculative_min_market_cap_eur: float = 1e9
+    max_speculative_ideas: int = 1
+    core_weight: float = 0.10                # starter size for a core idea (8-12% band, capped by max_position_weight)
+    speculative_weight: float = 0.03
+    universe_max: int = 250                  # names pulled from the screener before profile filters
+    shortlist: int = 25                      # names scored in full
+    deep_review: int = 8                     # names the analyst panel reviews
+    max_ideas: int = 5
+    allow_non_sec: bool = True               # European names: no SEC filings, marked as thinner evidence
+    reject_memory_days: int = 60             # a name the panel rejected is not re-reviewed for this long
+
+
 class InvestorProfile(BaseModel):
     investor: Investor = Field(default_factory=Investor)
     objectives: Objectives = Field(default_factory=Objectives)
@@ -139,6 +158,7 @@ class InvestorProfile(BaseModel):
     behaviour: Behaviour = Field(default_factory=Behaviour)
     reporting: Reporting = Field(default_factory=Reporting)
     limits: Limits = Field(default_factory=Limits)
+    discovery: DiscoverySettings = Field(default_factory=DiscoverySettings)
 
     def excludes(self, ticker: str, sector: str | None = None) -> bool:
         """True when `style.exclusions` names this ticker or its sector (case-insensitive)."""

@@ -162,3 +162,19 @@ class CachedProvider:
             raise DataUnavailable(f"{self.inner.name} has no financial statements")
         return self._cached("financials", symbol, "", self.profile_ttl, lambda: fetch(symbol),
                             _financials_to_json, _financials_from_json)
+
+    def screen(self, regions: list[str], min_market_cap: float, max_market_cap: float | None = None,
+               size: int = 250) -> list[dict]:
+        fetch = getattr(self.inner, "screen", None)
+        if fetch is None:
+            raise DataUnavailable(f"{self.inner.name} has no screener")
+        params = f"{','.join(sorted(regions))}|{min_market_cap:g}|{max_market_cap or 0:g}|{size}"
+        return self._cached("screen", "*", params, self.profile_ttl,
+                            lambda: fetch(regions, min_market_cap, max_market_cap, size),
+                            json.dumps, lambda raw: _Rows(json.loads(raw)))
+
+
+class _Rows(list):
+    """A cached list that can carry the `stale` mark like the other cached types."""
+
+    stale = False
