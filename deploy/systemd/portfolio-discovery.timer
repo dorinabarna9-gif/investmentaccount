@@ -1,0 +1,9 @@
+[Unit]
+Description=Discovery on Sunday evenings at 19:00 (server time zone)
+
+[Timer]
+OnCalendar=Sun 19:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

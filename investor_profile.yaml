@@ -38,3 +38,11 @@ reporting:
   delivery: telegram
   detail: short_bullets
   full_reports_on_demand: true
+
+# Optional: discovery defaults (see README "Discovery"). Uncomment a line to change it.
+# discovery:
+#   include_etfs: false
+#   core_min_market_cap_eur: 10000000000
+#   max_speculative_ideas: 1
+#   core_weight: 0.10
+#   speculative_weight: 0.03

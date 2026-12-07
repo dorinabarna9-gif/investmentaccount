@@ -82,6 +82,20 @@ def track_record() -> track.TrackView:
     return track.track_view(load_config(config_path()))
 
 
+@app.get("/api/discovery", dependencies=authed)
+def discovery() -> dict:
+    """The latest discovery run (ideas, buy cases, rejected names). Runs start from `agent discover` or the timer."""
+    from pathlib import Path
+
+    from portfolio_agent.cache import Store
+    from portfolio_agent.discovery.service import latest_run
+
+    cfg = load_config(config_path())
+    if not Path(cfg.market_data.db_path).exists():
+        return {"run": None}
+    return {"run": latest_run(Store(cfg.market_data.db_path))}
+
+
 @app.get("/api/reports/{name}", dependencies=authed)
 def report(name: str) -> dict:
     try:

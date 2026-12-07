@@ -15,6 +15,7 @@ A personal, **advisory-only** agent that monitors a Revolut stock portfolio, tra
 | 4 | Thesis-based recommendations driven by the investor profile: review flags, evidence pack, Claude thesis review with policy checks, versioned theses, `recommendations_log` | ✅ done (rules no longer decide) |
 | 5 | Daily briefing (`agent briefing`, `--send` to Telegram), full Markdown reports, alerts with cooldown, `agent watch` | ✅ done; Telegram delivery untested without a bot token |
 | 6 | Recommendation backtest (`agent backtest`) | ✅ done |
+| 7 | Discovery (`agent discover`): new ideas that fit the investor profile, screened and scored without price rules, then a cited buy case from the analyst panel; EUR sizing, "considered and rejected", weekly Telegram digest, Discovery page | ✅ done, checked offline; the live Yahoo screener is untested from the build machine |
 | W1 | Web app: FastAPI + password, Streamlit pages Today / Portfolio / Alerts (with decision log) / Track record / Settings; `agent serve`; Hetzner + Tailscale deploy kit in `deploy/` | ✅ done |
 
 ## Setup
@@ -225,6 +226,25 @@ uv run agent watch --once
 - **Watch alerts** (`agent watch`) are review flags (a holding needs a thesis review) and validated reviews that suggest acting. Price moves alone do not alert. The same alert isn't repeated within `alerts.cooldown_hours`, and an alert is only recorded as sent after delivery succeeds. Messages contain tickers and rule text only, never quantities or values.
 - **Telegram:** create a bot with @BotFather, put `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` in `.env`. Without them (or with `alerts.channel: terminal`) alerts print in the terminal.
 - **Scheduling:** `agent watch` loops every `alerts.watch_interval_minutes` and survives network errors. For a managed schedule use cron or the systemd timers in `deploy/`, for example `0 8 * * 1-5 cd /path && uv run agent briefing --send` and `0 9 * * 1 cd /path && uv run agent briefing --weekly --send`.
+
+## Discovery: new ideas from your profile
+
+```bash
+uv run agent discover --dry-run   # screen and score only, no Claude calls
+uv run agent discover             # plus a buy case from the analyst panel for the best 8
+uv run agent discover --report MSFT
+uv run agent discover --adopt MSFT   # save its draft thesis for you to confirm; nothing is bought
+```
+
+A run is a funnel. Only stage 4 calls Claude, so a run costs about as much as reviewing 8 holdings.
+
+1. **Universe.** US and European stocks above 1bn EUR from the Yahoo screener (up to `discovery.universe_max`, default 250), or a committed seed list of large companies when the screener is unavailable. Your holdings, and other listings of the same company, are left out.
+2. **Profile filters.** Your markets and instruments (stocks only by default), exclusions, and two lanes: **Core** (at least 10bn EUR market cap, positive operating margin and free cash flow) and **Speculative** (smaller or loss-making, only inside your preferred themes, at most 1 idea, labelled). Every cut has a reason.
+3. **Score.** Quality (margins, ROE, FCF margin, leverage), growth (revenue, earnings), valuation (PEG, forward P/E, EV/EBITDA), theme fit and portfolio fit (no extra weight in a sector already at its limit), weighted by `style.primary`. No price, return, momentum or indicator input is used; a test pins that. Core names in the shortlist must also show positive operating income and FCF in each of the last 3 years, or they move to the speculative lane or drop out.
+4. **Panel review.** The best 8 get the same evidence pack as a holding (statements, valuation history, reverse DCF, estimates, news, market context, and SEC EDGAR filings for US companies; European names are marked as thinner evidence). The three analysts brief and debate, then a reviewer writes the buy case: Buy, Watch or Reject, with a draft thesis, valuation, the top risks, what must happen for a return in your target range, the case against and portfolio fit. Claims must cite evidence and every number must appear in it; a Buy must rest on fundamentals, filings, estimates or news, never on price. At 8 stocks a Buy must name the holding it would replace. A failing answer is retried once and then dropped, never shown. A name the panel rejected is not re-reviewed for 60 days.
+5. **Rank and size.** Up to 5 ideas, Buys first. A core idea starts at 10% of `investor.capital_eur` (about 1,000 EUR on 10k), a speculative one at 3% (about 300 EUR), never above `limits.max_position_weight` or below `limits.min_position_eur`. If adding it would push the historical stress loss near your drawdown limit, the size is reduced or a warning is shown.
+
+Each run is stored in `discovery_runs`; the web app's **Discovery** page shows the latest one, including every rejected name and why. `--send` sends a short-bullet digest to Telegram; on the server the `portfolio-discovery.timer` does that on Sunday evenings. All defaults live under `discovery:` in `src/portfolio_agent/profile.py` and can be overridden with a `discovery:` key in `investor_profile.yaml`; `behaviour.discovery_enabled: false` turns it off.
 
 ## Backtest and track record
 

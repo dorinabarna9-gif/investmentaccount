@@ -70,6 +70,7 @@ Cost: a Hetzner CX22 (2 vCPU, 4 GB) is about 4-5 EUR a month. Tailscale's free p
 |---|---|---|
 | `portfolio-agent.service` | always, restarts on failure | `agent serve` (API + UI on 127.0.0.1) |
 | `portfolio-briefing.timer` | Mon-Fri 07:40, server time zone (`TIMEZONE`, default Europe/Berlin) | `agent briefing --send` to Telegram |
+| `portfolio-discovery.timer` | Sundays 19:00, server time zone | `agent discover --send`: new ideas digest to Telegram (about 8 Claude panel reviews) |
 | `portfolio-backup.timer` | nightly 03:15 | `agent backup --keep 14`: database, statement, config, profile into `data/backups/` (never `.env`) |
 | unattended-upgrades | daily | Ubuntu security patches |
 

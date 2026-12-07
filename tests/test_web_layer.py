@@ -54,7 +54,7 @@ def _login(c) -> dict:
 
 def test_every_data_endpoint_needs_a_token(client) -> None:
     for path in ("/api/today", "/api/portfolio", "/api/alerts", "/api/settings/profile", "/api/settings/status",
-                 "/api/track", "/api/reports/x.md"):
+                 "/api/track", "/api/reports/x.md", "/api/discovery"):
         assert client.get(path).status_code == 401, path
     assert client.get("/api/today", headers={"Authorization": "Bearer nope"}).status_code == 401
     assert client.post("/api/login", json={"password": "wrong"}).status_code == 401
@@ -155,3 +155,17 @@ def test_track_record_lists_logged_calls_and_only_serves_listed_reports(client, 
     assert [r["ticker"] for r in t["latest"]] == ["AAA"] and t["reports"] == ["daily-2026-12-01.md"]
     assert client.get("/api/reports/daily-2026-12-01.md", headers=h).json()["markdown"] == "# Daily briefing"
     assert client.get("/api/reports/..%2Fsecret.md", headers=h).status_code == 404
+
+
+def test_discovery_endpoint_serves_the_latest_run(client, tmp_path) -> None:
+    from datetime import UTC, datetime
+
+    from portfolio_agent.cache.store import Store
+    from portfolio_agent.discovery.service import DiscoveryRun, save_run
+
+    h = _login(client)
+    assert client.get("/api/discovery", headers=h).json() == {"run": None}
+    save_run(Store(str(tmp_path / "agent.db")), DiscoveryRun(datetime(2026, 12, 6, tzinfo=UTC), "seed list", 3, [],
+                                                            [], ["dry run"], False))
+    run = client.get("/api/discovery", headers=h).json()["run"]
+    assert run["universe_source"] == "seed list" and run["considered"] == 3 and run["id"] == 1

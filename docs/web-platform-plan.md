@@ -24,7 +24,7 @@ Streamlit UI (web/app.py) ──HTTP + bearer token──▶ FastAPI (api/main.p
 | 1 | Service layer, FastAPI + password auth, Streamlit shell. Pages: Today, Portfolio (holdings, allocation, risk panel vs 30% limit), Alerts (with a log of your decisions), Settings (edit profile, upload CSV, Telegram status). `agent serve` runs both. | built |
 | 2 | Theses (one per holding, editable, with sources and dates). Holding detail page. "Run analysis now" for one ticker with progress and token cost. Telegram sending + scheduled daily briefing. | Claude key for model-written parts |
 | 3 | Recommendation engine (Hold / Add / Trim / Sell with confidence, thesis-based, no price rules), `recommendations_log`, Track record page (recommendations vs outcomes, which sources helped). | Phase 2 theses |
-| 4 | Discovery page: ranked ideas, buy case, valuation, risks, EUR position size, "considered and rejected". | Stage 1 EDGAR code (not in this repo yet) |
+| 4 | Discovery page: ranked ideas, buy case, valuation, risks, EUR position size, "considered and rejected". | built (`agent discover`, `/api/discovery`) |
 
 Pages whose engine doesn't exist yet show an honest empty state, never sample data.
 
