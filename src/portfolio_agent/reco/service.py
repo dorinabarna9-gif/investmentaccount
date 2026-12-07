@@ -14,7 +14,8 @@ from portfolio_agent.news.models import NewsBundle
 from portfolio_agent.providers.base import DataUnavailable, MarketDataProvider
 from portfolio_agent.reco import thesis as thesis_store
 from portfolio_agent.reco.engine import Recommendation
-from portfolio_agent.reco.evidence import build_evidence
+from portfolio_agent.reco.evidence import build_evidence, market_context
+from portfolio_agent.reco.panel import run_panel
 from portfolio_agent.reco.review import ReviewResult, build_prompt, run_review
 
 
@@ -40,7 +41,9 @@ def is_sec_filer(symbol: str | None, is_etf: bool) -> bool:
 
 def review_holding(rec: Recommendation, a: Assessment, cfg: AppConfig, provider: MarketDataProvider, store: Store,
                    llm: LLM, news: NewsBundle | None, now: datetime | None = None, edgar=None,
-                   registry=None) -> tuple[Recommendation, ReviewResult]:
+                   registry=None, panel_llm: LLM | None = None) -> tuple[Recommendation, ReviewResult]:
+    """Gather evidence, let the analyst panel brief and debate (when `panel_llm` is given), then run the
+    thesis review that makes the call. The result's token counts include the panel."""
     now = now or datetime.now(UTC)
     f = rec.facts
     prof = a.profiles.get(f.ticker)
@@ -73,10 +76,27 @@ def review_holding(rec: Recommendation, a: Assessment, cfg: AppConfig, provider:
         gaps.append("no primary filings collected (not an SEC filer, or EDGAR not configured)")
     if f.is_etf:
         gaps.append("ETF: no look-through to its holdings; judge the fund's theme, cost and role in the portfolio")
+    panel = None
+    if panel_llm is not None:
+        bench = None
+        try:
+            bench = fresh_history(provider, cfg.benchmark, 400)
+        except DataUnavailable as exc:
+            gaps.append(f"no benchmark history for market context: {exc}")
+        evidence += market_context(f, hist, bench, a.macro)
+        header = (f"Holding: {f.name or f.ticker} (ticker {f.ticker}{', ETF' if f.is_etf else ''}"
+                  f"{', sector ' + f.sector if f.sector else ''}). Today (UTC): {now:%Y-%m-%d}. "
+                  "Why it is being reviewed: " + ("; ".join(x.detail for x in rec.flags if x.kind == "review")
+                                                  or "scheduled review"))
+        panel = run_panel(panel_llm, header, evidence)
     current = thesis_store.current(store, f.ticker)
     prompt = build_prompt(f, evidence, rec.flags, current, previous_call(store, f.ticker), [], gaps, now,
-                          (prof.fundamentals.get("business_summary") if prof else None))
+                          (prof.fundamentals.get("business_summary") if prof else None),
+                          panel.transcript() if panel else None)
     result = run_review(llm, prompt, evidence, rec.flags)
+    if panel is not None:
+        result = replace(result, input_tokens=result.input_tokens + panel.input_tokens,
+                         output_tokens=result.output_tokens + panel.output_tokens)
     r = result.review
     if r is not None and not result.fell_back_to_hold:
         if current is None:
@@ -89,6 +109,8 @@ def review_holding(rec: Recommendation, a: Assessment, cfg: AppConfig, provider:
         payload["violations"] = result.violations
         payload["model"] = result.model
         payload["fell_back_to_hold"] = result.fell_back_to_hold
+        if panel is not None:
+            payload["panel"] = panel.to_dict() | {"dissent": panel.dissent(result.action)}
     if result.fell_back_to_hold:
         summary = "Hold by default: the review failed its checks (" + "; ".join(result.violations[:3]) + ")"
     else:

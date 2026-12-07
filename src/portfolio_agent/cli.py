@@ -643,6 +643,17 @@ def _review_llm(cfg):
                         effort=cfg.llm.review_effort, fallbacks=True)
 
 
+def _panel_llm(cfg):
+    """The model behind the three panel analysts (financial health, news, market trends), or None."""
+    from portfolio_agent.config import Secrets
+    from portfolio_agent.llm import AnthropicLLM
+
+    key = Secrets().anthropic_api_key
+    if not (cfg.llm.panel and key):
+        return None
+    return AnthropicLLM(key.get_secret_value(), cfg.llm.panel_model, cfg.llm.panel_max_tokens, fallbacks=True)
+
+
 def _holding_news(cfg, config: Path, refresh: bool, ticker: str, symbol: str | None, name: str | None):
     if not symbol:
         return None
@@ -668,22 +679,27 @@ def _reviews(recs, a, cfg, config: Path, provider, refresh: bool, which: set[str
         return recs
     store = Store(cfg.market_data.db_path)
     registry, edgar = _research(cfg, store)
+    panel_llm = _panel_llm(cfg)
     out, tin, tout = [], 0, 0
     for r in recs:
         if r.ticker not in which:
             out.append(r)
             continue
         news = _holding_news(cfg, config, refresh, r.ticker, r.facts.symbol, r.facts.name)
-        with console.status(f"Reviewing {r.ticker} with {cfg.llm.review_model}… (this can take a few minutes)"):
+        who = (f"the analyst panel ({cfg.llm.panel_model}) and {cfg.llm.review_model}" if panel_llm
+               else cfg.llm.review_model)
+        with console.status(f"Reviewing {r.ticker} with {who}… (this can take a few minutes)"):
             try:
-                r2, res = review_holding(r, a, cfg, provider, store, llm, news, edgar=edgar, registry=registry)
+                r2, res = review_holding(r, a, cfg, provider, store, llm, news, edgar=edgar, registry=registry,
+                                         panel_llm=panel_llm)
                 tin, tout = tin + res.input_tokens, tout + res.output_tokens
                 out.append(r2)
             except LLMError as exc:
                 console.print(f"[red]{escape(r.ticker)}: review failed: {escape(str(exc))}[/red]")
                 out.append(r)
     if tin:
-        console.print(f"[dim]Claude usage: {tin:,} input + {tout:,} output tokens ({cfg.llm.review_model}).[/dim]")
+        models = f"{cfg.llm.panel_model} + {cfg.llm.review_model}" if panel_llm else cfg.llm.review_model
+        console.print(f"[dim]Claude usage: {tin:,} input + {tout:,} output tokens ({models}).[/dim]")
     return out
 
 

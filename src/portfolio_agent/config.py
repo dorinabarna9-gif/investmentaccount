@@ -93,6 +93,11 @@ class LLMOptions(BaseModel):
     review_model: str = "claude-opus-5-5"
     review_effort: str = "high"
     review_max_tokens: int = 32000
+    # Analyst panel: financial health, news and market trends agents brief and debate before each thesis
+    # review. About 6 extra calls per reviewed holding; set panel: false to use the single reviewer only.
+    panel: bool = True
+    panel_model: str = "claude-sonnet-5-5"
+    panel_max_tokens: int = 8000
     # Position weights are never sent to the model unless you turn this on. Amounts, quantities and your
     # cost basis are never sent at all.
     share_position_sizes: bool = False
