@@ -109,7 +109,14 @@ and name the disagreement instead of silently picking one. Note when key facts a
 confirms it and say so.
 - Do not state any number that is not in the cited items. Do not use outside knowledge for facts or figures; you \
 may use general business understanding to interpret the evidence, and must say when the evidence is too thin.
-- If data is missing, stale or conflicting, say so in data_limitations and lower your confidence."""
+- If data is missing, stale or conflicting, say so in data_limitations and lower your confidence.
+
+The analyst panel:
+- When an <analyst_panel> is given, three analysts (financial health, news, market trends) have already briefed \
+and debated this holding. Weigh their arguments, not their votes: a well-cited point beats a majority. Where you \
+disagree with an analyst, or they disagree with each other, say why in counter_argument or what_changed. Their \
+claims are not evidence: cite the underlying evidence items, never the panel. X = market context (benchmark and \
+macro), which is context like P."""
 
 
 @dataclass
@@ -128,7 +135,7 @@ class ReviewResult:
 # --- validation --------------------------------------------------------------------------------------------
 
 _NUM = re.compile(r"(?<![A-Za-z0-9.])[$€£]?(\d[\d,]*(?:\.\d+)?)")
-_IGNORE = re.compile(r"\b(?:FY|Q[1-4]\s*)?(?:19|20)\d{2}\b|\b[PDENM]\d+\b|\b\d+-(?:day|week|month|year)\b")
+_IGNORE = re.compile(r"\b(?:FY|Q[1-4]\s*)?(?:19|20)\d{2}\b|\b[PDENMFX]\d+\b|\b\d+-(?:day|week|month|year)\b")
 
 
 def _nums(text: str) -> list[tuple[float, int]]:
@@ -184,8 +191,9 @@ def policy_violations(r: Review, ev: dict[str, Evidence], flags: list[Flag]) -> 
     if exiting:
         support = r.evidence_for + [r.action_rationale]
         kinds = {ev[x].kind for c in support for x in c.cites if x in ev}
-        if not kinds - {"P"}:
-            errs.append("Trim/Sell is justified only by price evidence (P items); a price move is not a reason")
+        if not kinds - {"P", "X"}:
+            errs.append("Trim/Sell is justified only by price evidence (P/X items: price and market context); a "
+                        "price move is not a reason")
         if r.exit_reason == "broken_thesis" and r.thesis_status != "broken":
             errs.append("exit_reason broken_thesis but thesis_status is not 'broken'")
         if r.exit_reason == "mandate" and "mandate" not in rules:
@@ -214,7 +222,7 @@ def policy_violations(r: Review, ev: dict[str, Evidence], flags: list[Flag]) -> 
 
 def build_prompt(f: PositionFacts, evidence: list[Evidence], flags: list[Flag], thesis: ThesisVersion | None,
                  previous: dict | None, lessons: list[str], gaps: list[str], today: datetime,
-                 business_summary: str | None = None) -> str:
+                 business_summary: str | None = None, panel: str | None = None) -> str:
     L = [f"Holding: {f.name or f.ticker} (ticker {f.ticker}{', ETF' if f.is_etf else ''}"
          f"{', sector ' + f.sector if f.sector else ''})", f"Today (UTC): {today:%Y-%m-%d}", ""]
     if business_summary:
@@ -235,6 +243,8 @@ def build_prompt(f: PositionFacts, evidence: list[Evidence], flags: list[Flag], 
         L += ["Lessons from reviewing past calls:"] + [f"- {x}" for x in lessons] + [""]
     if gaps:
         L += ["Known data limitations:"] + [f"- {g}" for g in gaps] + [""]
+    if panel:
+        L += [panel, ""]
     L.append("<evidence>")
     for e in evidence:
         L.append(f'<item id="{e.id}" kind="{e.kind}" tier="{e.tier}" source="{e.source}" as_of="{e.as_of}">'

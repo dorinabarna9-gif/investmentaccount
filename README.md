@@ -155,6 +155,13 @@ No price move, indicator or threshold decides an action. The flow is:
    - recent news;
    - your investor profile as `M` items: review horizon, return target (an aspiration), drawdown tolerance, style and themes, portfolio structure and exclusions. Capital is never sent.
 
+   **Analyst panel.** Before the final review, three analyst agents (`llm.panel_model`, default `claude-sonnet-5-5`) look at the holding:
+   - the **financial health analyst** reads the P&L, balance sheet and cash flow (filings, vendor fundamentals, estimates);
+   - the **news analyst** reads company news and checks it against 8-K filings;
+   - the **market trends analyst** reads price behaviour against the benchmark and the macro backdrop (`X` items: indices, rates, VIX, EUR/USD).
+
+   Each one writes a cited brief from its own slice of the evidence, with a Buy more / Hold / Trim / Sell leaning. Then each reads the other two and agrees, challenges or adds, and gives a final leaning. Their claims go through the same citation and number checks, and failing claims are dropped. The debate goes to the reviewer, who weighs arguments rather than votes and makes the call under the same policy checks. A unanimous panel still can't force a sell on price or market context alone. The review shows each analyst's view, whether they changed their mind, and any dissent from the decision. That adds about 6 calls per reviewed holding; set `llm.panel: false` to use the single reviewer only.
+
    It then judges the holding against its written thesis. The output covers:
    - the thesis status, condition by condition, and what changed since the last call;
    - for drawdowns, whether *the stock fell* or *the business got worse*;

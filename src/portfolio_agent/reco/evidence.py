@@ -7,6 +7,7 @@ Prefixes tell the reviewer (and the validator) what kind of evidence it is:
   N  news (untrusted third-party text)
   M  your own mandate and guardrail flags
   F  primary filings (SEC EDGAR, tier 1)
+  X  market context: benchmark and macro (indices, rates, volatility, FX)
 
 All arithmetic is done here, in code; the model only reads the results.
 """
@@ -99,7 +100,7 @@ def _price_at(close: pd.Series, when: pd.Timestamp) -> float | None:
     return float(before.iloc[-1])
 
 
-_DEFAULT_TIER = {"P": 2, "D": 2, "E": 2, "N": 3, "M": 0, "F": 1}
+_DEFAULT_TIER = {"P": 2, "D": 2, "E": 2, "N": 3, "M": 0, "F": 1, "X": 2}
 
 
 class _Pack:
@@ -275,3 +276,34 @@ def build_evidence(f: PositionFacts, flags: list[Flag], history: PriceHistory | 
     if share_weight and f.weight is not None:
         pk.add("M", "your portfolio", str(date.today()), f"Position weight {f.weight * 100:.1f}% of invested value")
     return pk.items, gaps
+
+
+def market_context(f: PositionFacts, history: PriceHistory | None, benchmark: PriceHistory | None,
+                   macro: list | None, start: int = 1) -> list[Evidence]:
+    """X items for the market trends analyst: the holding against its benchmark, and the macro backdrop."""
+    out: list[Evidence] = []
+
+    def add(source: str, as_of: str, text: str) -> None:
+        out.append(Evidence(f"X{start + len(out)}", "X", source, as_of, text, _DEFAULT_TIER["X"]))
+
+    if benchmark is not None and not benchmark.bars.empty:
+        b = compute_technicals(benchmark.bars)
+        line = (f"Benchmark {benchmark.symbol}: 3-month {_pct(b.ret_3m)}; 6-month {_pct(b.ret_6m)}; 1-year "
+                f"{_pct(b.ret_1y)}; {_pct(b.pct_from_52w_high)} from its 52-week high; trend {b.trend}")
+        add(f"{benchmark.source}:{benchmark.symbol}", f"{benchmark.as_of:%Y-%m-%d}", line)
+        if history is not None and not history.bars.empty:
+            t = compute_technicals(history.bars)
+            rel = [f"{lbl} {_pct(x - y)}" for lbl, x, y in (("3-month", t.ret_3m, b.ret_3m),
+                                                            ("1-year", t.ret_1y, b.ret_1y))
+                   if x is not None and y is not None]
+            if rel:
+                add("computed", f"{history.as_of:%Y-%m-%d}",
+                    f"{f.ticker} return minus {benchmark.symbol} return: " + "; ".join(rel))
+    for m in macro or []:
+        if m.value is None or m.as_of is None:
+            continue
+        chg = f", 1-day {_pct(m.change_1d)}" if m.change_1d is not None else ""
+        add(m.source, f"{m.as_of:%Y-%m-%d}", f"{m.label}: {m.value:,.2f}{chg}" + (" (stale)" if m.stale else ""))
+    if f.sector:
+        add("provider profile", str(date.today()), f"{f.ticker} sector: {f.sector}")
+    return out

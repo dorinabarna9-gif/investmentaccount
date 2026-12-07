@@ -309,6 +309,22 @@ def _claim(c: dict) -> str:
     return f"{c['text']} [{', '.join(c['cites'])}]"
 
 
+def _panel_lines(panel: dict) -> list[str]:
+    out = []
+    for v in panel["views"]:
+        if v["brief"] is None:
+            out.append(f"{v['title']}: no brief ({v.get('error') or 'failed'})")
+            continue
+        line = f"{v['title']}: {v['leaning']} ({v['confidence']}). {_claim(v['brief']['summary'])}"
+        rb = v.get("rebuttal")
+        if rb:
+            line += f" After the debate: {'changed mind' if rb['changed_mind'] else 'kept view'}, {rb['why']}"
+        out.append(line)
+    out.append("Consensus: " + panel["consensus"] if panel.get("consensus") else
+               "No consensus. Dissent from the decision: " + ("; ".join(panel.get("dissent") or []) or "none"))
+    return out
+
+
 def render_review(console: Console, r: Any) -> None:
     """The full thesis review for one holding, in the order the decision was made."""
     rv = r.review
@@ -321,8 +337,10 @@ def render_review(console: Console, r: Any) -> None:
         console.print("[yellow]The review failed its checks twice, so the outcome defaults to Hold:[/yellow]")
         for v in rv["violations"]:
             console.print(f"  [yellow]• {escape(v)}[/yellow]")
+    panel = rv.get("panel")
     sections: list[tuple[str, list[str]]] = [
         ("Decision", [_claim(rv["action_rationale"]), f"Sizing: {rv['sizing_logic']}"]),
+        ("Analyst panel", _panel_lines(panel) if panel else []),
         ("Thesis", [rv["thesis"]["why_own"]]),
         ("Conditions", [f"{x['status'].upper():8} {x['condition']}: {_claim(x['evidence'])}" for x in rv["conditions"]]),
         ("What changed", [_claim(rv["what_changed"])]),
