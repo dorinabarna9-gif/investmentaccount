@@ -26,7 +26,12 @@ from portfolio_agent.portfolio.metrics import (
     top_correlations,
 )
 from portfolio_agent.portfolio.valuation import PortfolioValuation, value_portfolio
-from portfolio_agent.providers.base import DataUnavailable, MarketDataProvider, PriceHistory, Profile
+from portfolio_agent.providers.base import (
+    DataUnavailable,
+    MarketDataProvider,
+    PriceHistory,
+    Profile,
+)
 from portfolio_agent.symbols import Resolution, resolve_symbol
 
 MACRO = [

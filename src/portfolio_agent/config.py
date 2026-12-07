@@ -6,11 +6,12 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, Field, SecretStr
+from pydantic import AliasChoices, BaseModel, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from portfolio_agent.news.providers import DEFAULT_RSS_GENERAL, DEFAULT_RSS_PER_TICKER
 from portfolio_agent.portfolio.corporate_actions import SpinOff
+from portfolio_agent.profile import InvestorProfile, Limits, load_profile
 
 
 class Secrets(BaseSettings):
@@ -18,13 +19,20 @@ class Secrets(BaseSettings):
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
-    anthropic_api_key: SecretStr | None = None
+    # ANTHROPIC_API_KEY, or AGENT_ANTHROPIC_KEY (the name used in cloud environments, where ANTHROPIC_API_KEY
+    # would collide with the session's own credentials).
+    anthropic_api_key: SecretStr | None = Field(
+        default=None, validation_alias=AliasChoices("anthropic_api_key", "agent_anthropic_key"))
     finnhub_api_key: SecretStr | None = None
     newsapi_key: SecretStr | None = None
     alphavantage_api_key: SecretStr | None = None
     twelvedata_api_key: SecretStr | None = None
     telegram_bot_token: SecretStr | None = None
     telegram_chat_id: SecretStr | None = None
+    fred_api_key: SecretStr | None = None
+    fmp_api_key: SecretStr | None = None
+    # SEC EDGAR requires a declared identity: "name contact-email". Sent only to sec.gov.
+    sec_user_agent: SecretStr | None = None
 
 
 class PortfolioSource(BaseModel):
@@ -46,28 +54,6 @@ class RevolutOptions(BaseModel):
     corporate_actions: list[SpinOff] = Field(default_factory=list)
 
 
-class RiskRules(BaseModel):
-    """Defaults for an aggressive profile with a horizon under 2 years. All percentages are fractions (0.20 = 20%)."""
-
-    max_position_weight: float = 0.20  # single stocks only
-    max_etf_weight: float | None = None  # ETFs: no cap by default (diversified funds)
-    max_sector_weight: float = 0.50
-    max_currency_weight: float = 0.70  # warning only
-    intraday_move_alert: float = 0.05
-    volume_spike_multiple: float = 2.0
-    review_drawdown_from_cost: float = -0.10
-    review_drawdown_from_20d_high: float = -0.10
-    stop_loss_from_cost: float = -0.20
-    earnings_warning_days: int = 5
-
-
-class InvestorProfile(BaseModel):
-    risk_tolerance: Literal["conservative", "balanced", "growth", "aggressive"] = "aggressive"
-    horizon: str = "<2y"
-    excluded_sectors: list[str] = Field(default_factory=list)
-    excluded_tickers: list[str] = Field(default_factory=list)
-
-
 class TaxOptions(BaseModel):
     holding_period_thresholds_days: list[int] = Field(default_factory=lambda: [365, 730])
     lookahead_days: int = 30
@@ -75,6 +61,9 @@ class TaxOptions(BaseModel):
 
 class AlertOptions(BaseModel):
     channel: Literal["telegram", "terminal"] = "telegram"
+    cooldown_hours: float = 24  # the same alert is not re-sent within this time
+    report_dir: str = "reports"
+    watch_interval_minutes: int = 60
 
 
 class MarketDataOptions(BaseModel):
@@ -100,14 +89,24 @@ class LLMOptions(BaseModel):
     # Bulk work (summarising news) uses a small model. The final assessment (Phase 4) can use a larger one.
     summary_model: str = "claude-haiku-5-5"
     max_tokens: int = 4000
-    # Position sizes and values are never sent to the model unless you turn this on (used from Phase 4).
+    # Thesis reviews (decisions). Opus with adaptive thinking; effort low|medium|high|xhigh|max.
+    review_model: str = "claude-opus-5-5"
+    review_effort: str = "high"
+    review_max_tokens: int = 32000
+    # Position weights are never sent to the model unless you turn this on. Amounts, quantities and your
+    # cost basis are never sent at all.
     share_position_sizes: bool = False
+
+
+class ResearchOptions(BaseModel):
+    sources_path: str = "sources.yaml"  # the source registry
 
 
 class AppConfig(BaseModel):
     base_currency: str = "EUR"
     news: NewsOptions = Field(default_factory=NewsOptions)
     llm: LLMOptions = Field(default_factory=LLMOptions)
+    research: ResearchOptions = Field(default_factory=ResearchOptions)
     market_data: MarketDataOptions = Field(default_factory=MarketDataOptions)
     # Revolut ticker → provider symbol, e.g. {SAP: SAP.DE}. Pinned entries skip auto-resolution.
     symbols: dict[str, str] = Field(default_factory=dict)
@@ -115,20 +114,33 @@ class AppConfig(BaseModel):
     risk_free_rate: float = 0.02
     portfolio: PortfolioSource = Field(default_factory=PortfolioSource)
     revolut: RevolutOptions = Field(default_factory=RevolutOptions)
+    # Where the investor profile lives (relative to this config file). The profile, not config.yaml,
+    # decides risk limits, targets and behaviour; `profile` is filled in by load_config.
+    profile_path: str = "investor_profile.yaml"
     profile: InvestorProfile = Field(default_factory=InvestorProfile)
-    risk: RiskRules = Field(default_factory=RiskRules)
     tax: TaxOptions = Field(default_factory=TaxOptions)
     alerts: AlertOptions = Field(default_factory=AlertOptions)
     benchmark: str = "^GSPC"
     watchlist: list[str] = Field(default_factory=list)
 
+    @property
+    def risk(self) -> Limits:
+        """Review thresholds, owned by the investor profile."""
+        return self.profile.limits
+
 
 def load_config(path: str | Path | None = "config.yaml") -> AppConfig:
-    """Load config.yaml if it exists, otherwise use the built-in defaults."""
+    """Load config.yaml (defaults if absent) and the investor profile that sits next to it."""
     if path is None:
         return AppConfig()
     p = Path(path)
-    if not p.exists():
-        return AppConfig()
-    raw = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
-    return AppConfig.model_validate(raw)
+    raw = (yaml.safe_load(p.read_text(encoding="utf-8")) or {}) if p.exists() else {}
+    moved = sorted({"profile", "risk"} & raw.keys())
+    if moved:
+        raise ValueError(f"{p}: `{'`, `'.join(moved)}` moved to investor_profile.yaml (the single source of "
+                         "truth for risk limits and preferences). Remove it from config.yaml.")
+    cfg = AppConfig.model_validate(raw)
+    profile_file = Path(cfg.profile_path)
+    if not profile_file.is_absolute():
+        profile_file = p.parent / profile_file
+    return cfg.model_copy(update={"profile": load_profile(profile_file)})

@@ -1,4 +1,9 @@
-from portfolio_agent.providers.base import DataUnavailable, MarketDataProvider, PriceHistory, Profile
+from portfolio_agent.providers.base import (
+    DataUnavailable,
+    MarketDataProvider,
+    PriceHistory,
+    Profile,
+)
 
 
 def get_provider(name: str) -> MarketDataProvider:

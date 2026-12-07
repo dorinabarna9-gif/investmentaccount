@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import logging
+import time
 from datetime import date, timedelta
 from typing import Any
 
 import pandas as pd
 
-from portfolio_agent.providers.base import DataUnavailable, PriceHistory, Profile, now_utc
+from portfolio_agent.providers.base import DataUnavailable, Financials, PriceHistory, Profile, now_utc
 
 log = logging.getLogger(__name__)
 
@@ -42,6 +43,41 @@ _FUNDAMENTALS = {
     "netExpenseRatio": "expense_ratio",
     "totalAssets": "fund_aum",
 }
+
+
+# Statement rows we keep (yfinance row label → our metric name).
+_ANNUAL_ROWS = {
+    "income_stmt": {"Total Revenue": "revenue", "Gross Profit": "gross_profit", "Operating Income": "operating_income",
+                    "Net Income": "net_income", "Diluted EPS": "eps_diluted", "Research And Development": "rnd",
+                    "Diluted Average Shares": "shares_diluted"},
+    "cashflow": {"Operating Cash Flow": "operating_cash_flow", "Capital Expenditure": "capex",
+                 "Free Cash Flow": "free_cash_flow", "Stock Based Compensation": "stock_comp",
+                 "Repurchase Of Capital Stock": "buybacks"},
+    "balance_sheet": {"Cash Cash Equivalents And Short Term Investments": "cash", "Total Debt": "total_debt",
+                      "Stockholders Equity": "equity", "Ordinary Shares Number": "shares_outstanding"},
+}
+_QUARTERLY_ROWS = {"Total Revenue": "revenue", "Operating Income": "operating_income", "Net Income": "net_income",
+                   "Diluted EPS": "eps_diluted", "Gross Profit": "gross_profit"}
+
+
+def _rows(df: pd.DataFrame | None, wanted: dict[str, str]) -> dict[str, dict[str, float]]:
+    out: dict[str, dict[str, float]] = {}
+    if df is None or df.empty:
+        return out
+    for theirs, ours in wanted.items():
+        if theirs in df.index:
+            vals = {str(pd.Timestamp(c).date()): float(v) for c, v in df.loc[theirs].items() if pd.notna(v)}
+            if vals:
+                out[ours] = vals
+    return out
+
+
+def _table(df: pd.DataFrame | None) -> dict[str, dict[str, float]]:
+    """Small estimate tables (index = period like '0q', '+1y'; columns = fields) → {period: {field: value}}."""
+    if df is None or getattr(df, "empty", True):
+        return {}
+    return {str(i): {str(c): float(v) for c, v in row.items() if pd.notna(v) and isinstance(v, (int, float))}
+            for i, row in df.iterrows()}
 
 
 class YFinanceProvider:
@@ -80,13 +116,22 @@ class YFinanceProvider:
 
     def profile(self, symbol: str) -> Profile:
         t = self._yf.Ticker(symbol)
-        try:
-            info: dict[str, Any] = t.info or {}
-        except Exception as exc:
-            raise DataUnavailable(f"{symbol}: {type(exc).__name__}: {exc}") from exc
+        info: dict[str, Any] = {}
+        for attempt in range(3):  # Yahoo throttles bursts and then returns an empty profile; back off and retry
+            try:
+                info = t.info or {}
+            except Exception as exc:
+                if attempt == 2:
+                    raise DataUnavailable(f"{symbol}: {type(exc).__name__}: {exc}") from exc
+            if info.get("quoteType") is not None:
+                break
+            if attempt < 2:
+                time.sleep(1.5 * (attempt + 1))
         if not info or info.get("quoteType") is None:
             raise DataUnavailable(f"{symbol}: no profile returned")
         fundamentals = {ours: info[theirs] for theirs, ours in _FUNDAMENTALS.items() if info.get(theirs) is not None}
+        if info.get("longBusinessSummary"):
+            fundamentals["business_summary"] = str(info["longBusinessSummary"])[:1500]
         try:
             cal = t.calendar or {}
             dates = cal.get("Earnings Date") if isinstance(cal, dict) else None
@@ -107,3 +152,30 @@ class YFinanceProvider:
             country=info.get("country"), currency=info.get("currency"), exchange=info.get("exchange"),
             category=info.get("category"), fundamentals=fundamentals,
         )
+
+    def financials(self, symbol: str) -> Financials:
+        t = self._yf.Ticker(symbol)
+        annual: dict[str, dict[str, float]] = {}
+        try:
+            for attr, rows in _ANNUAL_ROWS.items():
+                annual |= _rows(getattr(t, attr), rows)
+            quarterly = _rows(t.quarterly_income_stmt, _QUARTERLY_ROWS)
+        except Exception as exc:
+            raise DataUnavailable(f"{symbol}: financial statements: {type(exc).__name__}: {exc}") from exc
+        if not annual:
+            raise DataUnavailable(f"{symbol}: no financial statements returned")
+        estimates: dict[str, Any] = {}
+        for attr in ("eps_trend", "eps_revisions", "earnings_estimate", "revenue_estimate"):
+            try:
+                tbl = _table(getattr(t, attr))
+                if tbl:
+                    estimates[attr] = tbl
+            except Exception:  # estimates are often missing outside the US
+                log.debug("no %s for %s", attr, symbol)
+        ccy = None
+        try:
+            ccy = (t.info or {}).get("financialCurrency")
+        except Exception:
+            pass
+        return Financials(symbol=symbol, source=self.name, fetched_at=now_utc(), currency=ccy, annual=annual,
+                          quarterly=quarterly, estimates=estimates)

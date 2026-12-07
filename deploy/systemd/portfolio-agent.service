@@ -1,0 +1,19 @@
+[Unit]
+Description=Portfolio agent web app (API + UI on 127.0.0.1, shared over Tailscale)
+After=network-online.target tailscaled.service
+Wants=network-online.target
+
+[Service]
+User=@USER@
+WorkingDirectory=@APP_DIR@
+EnvironmentFile=@APP_DIR@/.env
+ExecStart=/home/@USER@/.local/bin/uv run --no-dev agent serve --host 127.0.0.1
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/home/@USER@
+
+[Install]
+WantedBy=multi-user.target
