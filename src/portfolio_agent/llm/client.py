@@ -32,21 +32,30 @@ class LLM(Protocol):
 class AnthropicLLM:
     """Claude via the official SDK, returning a validated pydantic object (structured outputs)."""
 
-    def __init__(self, api_key: str, model: str, max_tokens: int = 4000):
+    def __init__(self, api_key: str, model: str, max_tokens: int = 4000, effort: str | None = None,
+                 fallbacks: bool = False, timeout: float = 900.0):
         import anthropic
 
         self._anthropic = anthropic
-        self._client = anthropic.Anthropic(api_key=api_key)
+        self._client = anthropic.Anthropic(api_key=api_key, timeout=timeout)
         self.model = model
         self.max_tokens = max_tokens
+        self.effort = effort
+        # Server-side refusal fallback: if the model declines, the API re-runs the request on a fallback model
+        # in the same call. The model that actually answered is reported in LLMResult.model.
+        self.fallbacks = fallbacks
 
     def parse(self, system: str, user: str, schema: type[T]) -> LLMResult[T]:
         a = self._anthropic
+        kw: dict = dict(model=self.model, max_tokens=self.max_tokens, system=system,
+                        messages=[{"role": "user", "content": user}], output_format=schema)
+        if self.effort:
+            kw["output_config"] = {"effort": self.effort}
         try:
-            resp = self._client.messages.parse(
-                model=self.model, max_tokens=self.max_tokens, system=system,
-                messages=[{"role": "user", "content": user}], output_format=schema,
-            )
+            if self.fallbacks:
+                resp = self._client.beta.messages.parse(betas=["server-side-fallback-2026-07-01"], fallbacks="default", **kw)
+            else:
+                resp = self._client.messages.parse(**kw)
         except a.AuthenticationError as exc:
             raise LLMError("Anthropic rejected the API key (check ANTHROPIC_API_KEY in .env)") from exc
         except a.PermissionDeniedError as exc:

@@ -356,16 +356,349 @@ def symbols(config: ConfigOpt = Path("config.yaml"), refresh: RefreshOpt = False
             console.print(f"[cyan]  {k}: {v}[/cyan]")
 
 
-@app.command()
-def briefing() -> None:
-    """Daily Markdown briefing (Phase 5)."""
-    _not_yet(5)
+def _research(cfg, store):
+    """Source registry plus the EDGAR collector (None when SEC_USER_AGENT is not set; the review says so)."""
+    from portfolio_agent.research.edgar import Edgar
+    from portfolio_agent.research.http import PoliteHttp
+    from portfolio_agent.research.registry import load_registry
+
+    registry = load_registry(cfg.research.sources_path)
+    ua = registry.setting("SEC_USER_AGENT") if "sec_edgar" in registry.sources else None
+    if not ua:
+        console.print("[yellow]SEC_USER_AGENT is not set in .env: primary filings (EDGAR) are skipped.[/yellow]")
+        return registry, None
+    return registry, Edgar(PoliteHttp(store, registry), ua)
 
 
 @app.command()
-def watch() -> None:
-    """Run scheduled monitoring and alerts (Phase 5)."""
-    _not_yet(5)
+def sources(config: ConfigOpt = Path("config.yaml")) -> None:
+    """Show the source registry: tiers, rate limits, and which sources are usable right now."""
+    from portfolio_agent.research.registry import load_registry
+
+    reg = load_registry(load_config(config).research.sources_path)
+    t = Table(title=f"Sources ({escape(str(load_config(config).research.sources_path))})")
+    for col in ("Source", "Type", "Tier", "Rate limit", "Cache", "Status"):
+        t.add_column(col)
+    for sid, s in reg.sources.items():
+        miss = reg.missing(sid)
+        t.add_row(sid, s.type, str(s.tier), f"{s.rate_limit_per_sec:g}/s", f"{s.cache_ttl_hours:g} h",
+                  "[green]ready[/green]" if not miss else f"[yellow]needs {', '.join(miss)} in .env[/yellow]")
+    console.print(t)
+    console.print(f"[dim]{len(reg.publishers)} publisher domains tiered; {len(reg.ir_pages)} IR pages.[/dim]")
+
+
+@app.command()
+def filings(ticker: str, config: ConfigOpt = Path("config.yaml"),
+            docs: Annotated[bool, typer.Option("--docs/--no-docs", help="Read material 8-K texts")] = True) -> None:
+    """Primary-source evidence from SEC EDGAR for one US company (no Claude call, no cost)."""
+    from portfolio_agent.cache import Store
+    from portfolio_agent.research.edgar_evidence import edgar_evidence
+
+    cfg = load_config(config)
+    _, edgar = _research(cfg, Store(cfg.market_data.db_path))
+    if edgar is None:
+        raise typer.Exit(1)
+    with console.status(f"Reading SEC filings for {ticker.upper()}…"):
+        items, gaps = edgar_evidence(edgar, ticker.upper(), read_docs=docs)
+    for e in items:
+        console.print(f"[bold]{e.id}[/bold] [dim]tier {e.tier} · {escape(e.source)} · {e.as_of}"
+                      + (f" · {escape(e.url)}" if e.url else "") + "[/dim]")
+        console.print(f"  {escape(e.text[:1200])}")
+    for g in gaps:
+        console.print(f"[yellow]gap: {escape(g)}[/yellow]")
+
+
+def _review_llm(cfg):
+    from portfolio_agent.config import Secrets
+    from portfolio_agent.llm import AnthropicLLM
+
+    key = Secrets().anthropic_api_key
+    if not key:
+        return None
+    return AnthropicLLM(key.get_secret_value(), cfg.llm.review_model, cfg.llm.review_max_tokens,
+                        effort=cfg.llm.review_effort, fallbacks=True)
+
+
+def _holding_news(cfg, config: Path, refresh: bool, ticker: str, symbol: str | None, name: str | None):
+    if not symbol:
+        return None
+    try:
+        return _news_service(cfg, config, refresh).collect(ticker, symbol.replace("-", "."), name,
+                                                           max(cfg.news.lookback_days, 30), 12)
+    except Exception as exc:  # news is evidence, not a precondition
+        console.print(f"[dim]{escape(ticker)}: news unavailable ({escape(str(exc)[:80])})[/dim]")
+        return None
+
+
+def _reviews(recs, a, cfg, config: Path, provider, refresh: bool, which: set[str]):
+    """Run thesis reviews for the tickers in `which`; returns updated recommendations."""
+    from portfolio_agent.cache import Store
+    from portfolio_agent.llm import LLMError
+    from portfolio_agent.reco.service import review_holding
+
+    if not which:
+        return recs
+    llm = _review_llm(cfg)
+    if llm is None:
+        console.print("[yellow]Thesis reviews need ANTHROPIC_API_KEY; showing flags only.[/yellow]")
+        return recs
+    store = Store(cfg.market_data.db_path)
+    registry, edgar = _research(cfg, store)
+    out, tin, tout = [], 0, 0
+    for r in recs:
+        if r.ticker not in which:
+            out.append(r)
+            continue
+        news = _holding_news(cfg, config, refresh, r.ticker, r.facts.symbol, r.facts.name)
+        with console.status(f"Reviewing {r.ticker} with {cfg.llm.review_model}… (this can take a few minutes)"):
+            try:
+                r2, res = review_holding(r, a, cfg, provider, store, llm, news, edgar=edgar, registry=registry)
+                tin, tout = tin + res.input_tokens, tout + res.output_tokens
+                out.append(r2)
+            except LLMError as exc:
+                console.print(f"[red]{escape(r.ticker)}: review failed: {escape(str(exc))}[/red]")
+                out.append(r)
+    if tin:
+        console.print(f"[dim]Claude usage: {tin:,} input + {tout:,} output tokens ({cfg.llm.review_model}).[/dim]")
+    return out
+
+
+@app.command()
+def recommend(
+    ticker: Annotated[str | None, typer.Argument(help="Review only this holding")] = None,
+    review: Annotated[str, typer.Option("--review", help="Which holdings get a thesis review: flagged | all | none")]
+    = "flagged",
+    log: Annotated[bool, typer.Option("--log/--no-log", help="Store the result in recommendations_log")] = True,
+    config: ConfigOpt = Path("config.yaml"),
+    refresh: RefreshOpt = False,
+) -> None:
+    """Thesis-based recommendations. Flags (mandate, concentration, large drawdown) trigger a review; only the
+    review decides Buy more / Hold / Trim / Sell."""
+    from portfolio_agent.assessment import assess
+    from portfolio_agent.cache import Store
+    from portfolio_agent.reco import assess_position, build_facts, log_recommendations
+    from portfolio_agent.render import render_recommendations
+
+    cfg = load_config(config)
+    pf = _load(None, None, config)
+    provider = _provider(config, refresh)
+    with console.status("Fetching market data…"):
+        a = assess(pf, cfg, provider, include_macro=False)
+    recs = [assess_position(f, cfg, a.generated_at) for f in build_facts(a, pf, cfg)]
+    if ticker:
+        recs = [r for r in recs if r.ticker == ticker.upper()]
+        if not recs:
+            console.print(f"[red]{escape(ticker.upper())} is not an open position.[/red]")
+            raise typer.Exit(1)
+        which = {recs[0].ticker}
+    else:
+        which = {r.ticker for r in recs if review == "all" or (review == "flagged" and r.needs_review)}
+    recs = _reviews(recs, a, cfg, config, provider, refresh, which)
+    render_recommendations(console, recs, a.issues)
+    if log and recs:
+        log_recommendations(Store(cfg.market_data.db_path), recs)
+        console.print("[dim]Logged to recommendations_log (see `agent history`).[/dim]")
+
+
+@app.command()
+def thesis(
+    ticker: str,
+    confirm: Annotated[bool, typer.Option("--confirm", help="Mark the latest version as confirmed by you")] = False,
+    config: ConfigOpt = Path("config.yaml"),
+) -> None:
+    """Show a holding's investment thesis and its version history."""
+    from portfolio_agent.cache import Store
+    from portfolio_agent.reco import thesis as ts
+
+    store = Store(load_config(config).market_data.db_path)
+    if confirm:
+        v = ts.confirm(store, ticker)
+        console.print(f"Confirmed v{v.version}." if v else "No thesis on file yet. Run `agent recommend TICKER`.")
+    versions = ts.history(store, ticker)
+    if not versions:
+        console.print("No thesis on file yet. Run `agent recommend TICKER` to have one drafted.")
+        return
+    cur = versions[-1]
+    th = cur.thesis
+    console.print(f"[bold]{escape(ticker.upper())}[/bold] thesis v{cur.version} ({cur.status}, by {cur.author}, "
+                  f"{cur.created_at:%Y-%m-%d})")
+    console.print(escape(th.why_own))
+    console.print("[bold]Must remain true[/bold]")
+    for x in th.must_remain_true:
+        console.print(f"  • {escape(x)}")
+    console.print("[bold]Would prove it wrong[/bold]")
+    for x in th.would_prove_wrong:
+        console.print(f"  • {escape(x)}")
+    console.print(f"Horizon: {escape(th.horizon)}")
+    if len(versions) > 1:
+        console.print("[dim]History:[/dim]")
+        for v in versions:
+            console.print(f"[dim]  v{v.version} {v.created_at:%Y-%m-%d} {v.status} by {v.author}: {escape(v.reason)}[/dim]")
+
+
+@app.command()
+def history(
+    ticker: Annotated[str | None, typer.Argument(help="Filter by ticker")] = None,
+    limit: Annotated[int, typer.Option("--limit", "-n")] = 20,
+    config: ConfigOpt = Path("config.yaml"),
+) -> None:
+    """Past recommendations from recommendations_log."""
+    from portfolio_agent.cache import Store
+    from portfolio_agent.reco import recent
+
+    rows = recent(Store(load_config(config).market_data.db_path), ticker, limit)
+    if not rows:
+        console.print("No recommendations logged yet. Run `agent recommend`.")
+        return
+    t = Table(title="recommendations_log")
+    for col in ("When (UTC)", "Ticker", "Action", "Confidence", "Price", "Top reason"):
+        t.add_column(col)
+    for r in rows:
+        t.add_row(r["generated_at"][:16].replace("T", " "), r["ticker"], r["action"], r["confidence"],
+                  "n/a" if r["price"] is None else f"{r['price']:,.2f}", escape(r.get("summary", "")[:120]))
+    console.print(t)
+
+
+def _run_cycle(cfg, config: Path, refresh: bool, weekly: bool = False, write_report: bool = False,
+               alert: bool = False, quiet: bool = False, review_flagged: bool = False) -> str:
+    """One assess → recommend → (report) → (alert) pass. Returns the Markdown briefing."""
+    from portfolio_agent.alerts import build_briefing
+    from portfolio_agent.alerts.notify import format_alerts, mark_sent, new_alerts, select_alerts
+    from portfolio_agent.assessment import assess
+    from portfolio_agent.cache import Store
+    from portfolio_agent.reco import assess_position, build_facts, log_recommendations
+
+    pf = _load(None, None, config)
+    provider = _provider(config, refresh)
+    a = assess(pf, cfg, provider, include_macro=True)
+    recs = [assess_position(f, cfg, a.generated_at) for f in build_facts(a, pf, cfg)]
+    if review_flagged:
+        recs = _reviews(recs, a, cfg, config, provider, refresh, {r.ticker for r in recs if r.needs_review})
+    store = Store(cfg.market_data.db_path)
+    log_recommendations(store, recs)
+    md = build_briefing(a, recs, weekly)
+    if write_report:
+        out = Path(cfg.alerts.report_dir) / f"{'weekly' if weekly else 'daily'}-{a.generated_at:%Y-%m-%d}.md"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(md, encoding="utf-8")
+        if not quiet:
+            console.print(f"[green]Wrote {escape(str(out))}[/green]")
+    if alert:
+        fresh = new_alerts(store, select_alerts(recs), a.generated_at, cfg.alerts.cooldown_hours)
+        if fresh:
+            notifier = _notifier(cfg)
+            try:
+                notifier.send(format_alerts(fresh))
+                mark_sent(store, fresh, a.generated_at)
+            except Exception as exc:  # delivery failure must not stop monitoring, and is not marked as sent
+                console.print(f"[red]Alert delivery failed: {escape(str(exc))}[/red]")
+        elif not quiet:
+            console.print("[dim]No new alerts.[/dim]")
+    return md
+
+
+def _notifier(cfg):
+    from portfolio_agent.alerts import TelegramNotifier, TerminalNotifier
+    from portfolio_agent.config import Secrets
+
+    if cfg.alerts.channel == "telegram":
+        s = Secrets()
+        if s.telegram_bot_token and s.telegram_chat_id:
+            return TelegramNotifier(s.telegram_bot_token.get_secret_value(), s.telegram_chat_id.get_secret_value())
+        console.print("[yellow]Telegram selected but TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID are not set: "
+                      "printing alerts in the terminal instead.[/yellow]")
+    return TerminalNotifier(console)
+
+
+@app.command()
+def briefing(
+    weekly: Annotated[bool, typer.Option("--weekly", help="Weekly review: adds 1-week moves and risk")] = False,
+    save: Annotated[bool, typer.Option("--save/--no-save", help="Write the Markdown file to alerts.report_dir")] = True,
+    send: Annotated[bool, typer.Option("--send", help="Also send any new alerts")] = False,
+    review: Annotated[bool, typer.Option("--review/--no-review", help="Run thesis reviews for flagged holdings "
+                                                                      "(uses Claude)")] = False,
+    config: ConfigOpt = Path("config.yaml"),
+    refresh: RefreshOpt = False,
+) -> None:
+    """Daily (or weekly) Markdown briefing: portfolio, markets, decisions, flags, data issues."""
+    cfg = load_config(config)
+    md = _run_cycle(cfg, config, refresh, weekly, write_report=save, alert=send, review_flagged=review)
+    from rich.markdown import Markdown
+
+    console.print(Markdown(md))
+
+
+@app.command()
+def watch(
+    once: Annotated[bool, typer.Option("--once", help="Run a single check and exit (for cron or systemd)")] = False,
+    interval: Annotated[int | None, typer.Option("--interval", help="Minutes between checks")] = None,
+    config: ConfigOpt = Path("config.yaml"),
+) -> None:
+    """Check the portfolio on a schedule and alert on new rule flags. Ctrl+C to stop."""
+    import time
+
+    cfg = load_config(config)
+    minutes = interval or cfg.alerts.watch_interval_minutes
+    while True:
+        try:
+            _run_cycle(cfg, config, refresh=True, alert=True, quiet=not once)
+            console.print(f"[dim]{datetime.now(UTC):%Y-%m-%d %H:%M} UTC: check done.[/dim]")
+        except typer.Exit:
+            raise
+        except Exception as exc:  # keep the loop alive across network or data errors
+            console.print(f"[red]Check failed: {escape(type(exc).__name__)}: {escape(str(exc))}[/red]")
+            if once:
+                raise typer.Exit(1) from None
+        if once:
+            return
+        time.sleep(minutes * 60)
+
+
+@app.command()
+def backtest(
+    horizons: Annotated[str, typer.Option("--horizons", help="Comma-separated days")] = "5,20,60",
+    config: ConfigOpt = Path("config.yaml"),
+) -> None:
+    """How past recommendations did afterwards (vs benchmark), from recommendations_log and the price archive."""
+    from portfolio_agent.cache import Store
+    from portfolio_agent.reco.backtest import backtest as run_backtest
+
+    cfg = load_config(config)
+    hz = tuple(int(x) for x in horizons.split(","))
+    res = run_backtest(Store(cfg.market_data.db_path), hz, cfg.benchmark)
+    rows = res.summary()
+    if not rows:
+        console.print("Nothing to evaluate yet: a horizon must fully elapse after a logged recommendation "
+                      "(run `agent recommend` regularly, e.g. via `agent watch`).")
+    else:
+        t = Table(title=f"Recommendation outcomes (price return, benchmark {cfg.benchmark})")
+        for col in ("Action", "Days", "N", "Avg return", "Avg vs benchmark", "Hit rate"):
+            t.add_column(col, justify="right" if col != "Action" else "left")
+        for r in rows:
+            t.add_row(r["action"], str(r["horizon"]), str(r["n"]), f"{r['avg_return'] * 100:+.1f}%",
+                      "n/a" if r["avg_excess"] is None else f"{r['avg_excess'] * 100:+.1f}%",
+                      "n/a" if r["hit_rate"] is None else f"{r['hit_rate'] * 100:.0f}%")
+        console.print(t)
+        console.print("[dim]Hit = Buy more then price rose, or Trim/Sell then price fell. Local-currency prices, "
+                      "no FX. Small samples are anecdotes, not evidence.[/dim]")
+    if res.skipped:
+        console.print("[dim]Skipped: " + ", ".join(f"{k} ({v})" for k, v in res.skipped.items()) + "[/dim]")
+    console.print(f"[dim italic]{DISCLAIMER}[/dim italic]")
+
+
+@app.command()
+def dashboard(port: Annotated[int, typer.Option("--port")] = 8501) -> None:
+    """Open the read-only local dashboard (needs `uv sync --extra dashboard`)."""
+    import importlib.util
+    import subprocess
+    import sys
+
+    if importlib.util.find_spec("streamlit") is None:
+        console.print("[red]Streamlit is not installed.[/red] Run: uv sync --extra dashboard")
+        raise typer.Exit(1)
+    app_path = Path(__file__).parent / "dashboard" / "app.py"
+    raise typer.Exit(subprocess.call([sys.executable, "-m", "streamlit", "run", str(app_path),
+                                      "--server.port", str(port), "--server.address", "127.0.0.1"]))
 
 
 if __name__ == "__main__":

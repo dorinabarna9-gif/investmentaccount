@@ -299,3 +299,103 @@ def render_news(console: Console, bundle, summary=None) -> None:
             if any(it.id in p.cites for p in [*summary.points, *summary.watch_items]):
                 console.print(escape(f"  [{it.id}] {it.source}, {it.published_at:%Y-%m-%d}: {it.url}"), style="dim")
     console.print()
+
+
+_ACTION_COLOUR = {"Buy more": "green", "Hold": "white", "Trim": "yellow", "Sell": "red"}
+_ORDER = ["Sell", "Trim", "Buy more", "Hold", None]
+
+
+def _claim(c: dict) -> str:
+    return f"{c['text']} [{', '.join(c['cites'])}]"
+
+
+def render_review(console: Console, r: Any) -> None:
+    """The full thesis review for one holding, in the order the decision was made."""
+    rv = r.review
+    c = _ACTION_COLOUR.get(r.action, "white")
+    console.rule(f"[bold]{escape(r.ticker)}[/bold]  {escape(r.facts.name or '')}")
+    console.print(f"[{c}][bold]{r.action}[/bold][/{c}]  confidence {r.confidence}  ·  horizon {escape(rv['horizon'])}  ·  "
+                  f"thesis [bold]{rv['thesis_status']}[/bold]  ·  valuation {rv['valuation_view']}  ·  "
+                  f"[dim]{escape(rv.get('model', ''))}[/dim]")
+    if rv.get("fell_back_to_hold"):
+        console.print("[yellow]The review failed its checks twice, so the outcome defaults to Hold:[/yellow]")
+        for v in rv["violations"]:
+            console.print(f"  [yellow]• {escape(v)}[/yellow]")
+    sections: list[tuple[str, list[str]]] = [
+        ("Decision", [_claim(rv["action_rationale"]), f"Sizing: {rv['sizing_logic']}"]),
+        ("Thesis", [rv["thesis"]["why_own"]]),
+        ("Conditions", [f"{x['status'].upper():8} {x['condition']}: {_claim(x['evidence'])}" for x in rv["conditions"]]),
+        ("What changed", [_claim(rv["what_changed"])]),
+    ]
+    if rv.get("price_move"):
+        pm = rv["price_move"]
+        sections.append(("The stock fell vs the business got worse", [
+            _claim(pm["what_happened"]),
+            f"Business got worse: {pm['business_got_worse']}; cause: {pm['cause']}. {_claim(pm['explanation'])}"]))
+    sections += [
+        ("Noise (judged not thesis-relevant)", [_claim(x) for x in rv["noise"]]),
+        ("Valuation", [_claim(x) for x in rv["valuation"]]),
+        ("Evidence for this call", [_claim(x) for x in rv["evidence_for"]]),
+        ("Strongest counter-argument", [_claim(rv["counter_argument"])]),
+        ("Risks", [_claim(x) for x in rv["risks"]]),
+        ("Catalysts", [_claim(x) for x in rv["catalysts"]]),
+        ("What would change the view", rv["would_change_view"]),
+        ("Guardrails (notes, not triggers)", r.notes),
+        ("Data limitations", list(dict.fromkeys(rv["data_limitations"] + r.data_gaps))),
+    ]
+    for title, lines in sections:
+        if lines:
+            console.print(f"\n[bold]{title}[/bold]")
+            for line in lines:
+                console.print(f"  • {escape(line)}")
+    if rv["thesis_revised"]:
+        console.print(f"\n[cyan]Thesis revised: {escape(rv['revision_reason'])}[/cyan]")
+    cited = {x for blk in [rv["action_rationale"], rv["what_changed"], rv["counter_argument"], *rv["valuation"],
+                           *rv["evidence_for"], *rv["risks"], *rv["catalysts"], *rv["noise"],
+                           *(x["evidence"] for x in rv["conditions"])] for x in blk["cites"]}
+    src = [e for e in rv["evidence"] if e["id"] in cited]
+    if src:
+        console.print("\n[dim]Sources cited:[/dim]")
+        for e in src:
+            tier = e.get("tier")
+            label = {0: "your settings", 1: "tier 1", 2: "tier 2", 3: "tier 3"}.get(tier, "")
+            console.print(escape(f"  [{e['id']}] {label} · {e['source']}, {e['as_of']}: {e['text'][:150]}"
+                                 + (f" ({e['url']})" if e.get("url") else "")), style="dim")
+
+
+def render_recommendations(console: Console, recs: list[Any], issues: list[str]) -> None:
+    """Status per holding. Only a thesis review produces an action; flags only ask for one."""
+    t = Table(title="Holdings (advisory only)", title_justify="left")
+    for col in ("Ticker", "Action", "Confidence", "Thesis", "vs cost", "Summary"):
+        t.add_column(col)
+    for r in sorted(recs, key=lambda r: (_ORDER.index(r.action), not r.needs_review, r.ticker)):
+        if r.action:
+            c = _ACTION_COLOUR[r.action]
+            act = f"[{c}]{r.action}[/{c}]"
+        else:
+            act = "[yellow]review needed[/yellow]" if r.needs_review else "[dim]no action needed[/dim]"
+        t.add_row(r.ticker, act, r.confidence or "", (r.review or {}).get("thesis_status", ""),
+                  colour_pct(r.facts.pnl_vs_cost), escape(r.summary[:160]))
+    console.print(t)
+    console.print("[dim]vs cost is shown for your P&L only: it does not drive any recommendation.[/dim]")
+    for r in recs:
+        if r.review:
+            render_review(console, r)
+    pending = [r for r in recs if r.needs_review and not r.review]
+    if pending:
+        console.print("\n[yellow]Flagged for review but not reviewed in this run[/yellow] "
+                      "(run `agent recommend TICKER` or `--review flagged`):")
+        for r in pending:
+            console.print(f"  • {escape(r.ticker)}: {escape(r.summary)}")
+            for n in r.notes:
+                console.print(f"    [dim]{escape(n)}[/dim]")
+    tax = [(r.ticker, n) for r in recs for n in r.facts.tax_notes]
+    if tax:
+        console.print("\n[bold]Tax-relevant notes[/bold] [dim](flags only, not tax advice)[/dim]")
+        for tk, n in tax:
+            console.print(f"  • {escape(tk)}: {escape(n)}")
+    if issues:
+        console.print("\n[yellow]Data issues:[/yellow]")
+        for i in issues:
+            console.print(escape(f"  • {i}"))
+    console.print(f"\n[dim italic]{DISCLAIMER}[/dim italic]")

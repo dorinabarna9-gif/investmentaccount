@@ -29,20 +29,18 @@ revolut:
 
 profile:
   risk_tolerance: aggressive
-  horizon: "<2y"
+  horizon: "3-5+ years"
   excluded_sectors: []
   excluded_tickers: []
 
-risk:                           # fractions: 0.20 = 20%
+risk:                           # guardrails: they flag a thesis review, never decide an action. Fractions: 0.20 = 20%
   max_position_weight: 0.20     # single stocks only
   max_etf_weight: null          # ETFs are not capped (set e.g. 0.50 to cap them)
   max_sector_weight: 0.50
   max_currency_weight: 0.70     # warning only
   intraday_move_alert: 0.05
   volume_spike_multiple: 2.0
-  review_drawdown_from_cost: -0.10
-  review_drawdown_from_20d_high: -0.10
-  stop_loss_from_cost: -0.20
+  review_drawdown_from_high: -0.25   # from the 52-week high; drawdown vs your cost is display-only
   earnings_warning_days: 5
 
 tax:                            # flags only, never advice
@@ -50,7 +48,10 @@ tax:                            # flags only, never advice
   lookahead_days: 30
 
 alerts:
-  channel: telegram             # telegram | terminal
+  channel: telegram             # telegram | terminal (needs TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in .env)
+  cooldown_hours: 24            # don't repeat the same alert within this time
+  report_dir: reports           # Markdown briefings are written here
+  watch_interval_minutes: 60
 
 benchmark: "^GSPC"
 watchlist: []
@@ -70,4 +71,7 @@ news:
 llm:
   summary_model: claude-haiku-5-5   # bulk news summaries; needs ANTHROPIC_API_KEY in .env
   max_tokens: 4000
-  share_position_sizes: false       # your quantities and values are never sent to the model unless true
+  review_model: claude-opus-5-5     # thesis reviews and decisions
+  review_effort: high
+  review_max_tokens: 32000
+  share_position_sizes: false       # weights stay local unless true; amounts and cost basis are never sent

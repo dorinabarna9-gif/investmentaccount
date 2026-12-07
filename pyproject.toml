@@ -20,6 +20,11 @@ dependencies = [
 [project.scripts]
 agent = "portfolio_agent.cli:app"
 
+[project.optional-dependencies]
+dashboard = [
+    "streamlit>=1.40",
+]
+
 [dependency-groups]
 dev = ["pytest>=8.2"]
 
@@ -32,4 +37,5 @@ packages = ["src/portfolio_agent"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-q"
+addopts = "-q -m 'not llm'"
+markers = ["llm: calls the real Claude API (costs money); run with `pytest -m llm`"]
