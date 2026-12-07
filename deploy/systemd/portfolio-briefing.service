@@ -1,0 +1,13 @@
+[Unit]
+Description=Portfolio agent: daily briefing to Telegram
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=@USER@
+WorkingDirectory=@APP_DIR@
+EnvironmentFile=@APP_DIR@/.env
+ExecStart=/home/@USER@/.local/bin/uv run --no-dev agent briefing --send
+NoNewPrivileges=true
+PrivateTmp=true

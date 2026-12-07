@@ -120,7 +120,7 @@ def render_portfolio(console: Console, a: Assessment, rules: Any) -> None:
     c = a.concentration
     console.print(f"Concentration: largest {pct(c['top1'], 1, False)}, top 3 {pct(c['top3'], 1, False)}, "
                   f"effective number of holdings {c['effective_n']:.1f} (HHI {c['hhi']:.3f}). "
-                  "[dim]Red = above your config limit (risk rules are evaluated fully in Phase 4).[/dim]")
+                  "[dim]Red = above your limit in investor_profile.yaml (a flag asks for a review, never a trade).[/dim]")
 
     # Risk
     r = a.risk

@@ -15,12 +15,9 @@ from rich.table import Table
 
 from portfolio_agent import DISCLAIMER
 from portfolio_agent.config import load_config
-from portfolio_agent.ingest import load_transactions
 from portfolio_agent.ingest.common import ParseError
-from portfolio_agent.models import Portfolio, Transaction, Warning_
-from portfolio_agent.portfolio import build_portfolio, tax_flags
-from portfolio_agent.portfolio.corporate_actions import corporate_action_transactions
-from portfolio_agent.portfolio.ledger import apply_ticker_renames
+from portfolio_agent.models import Portfolio, Warning_
+from portfolio_agent.portfolio import tax_flags
 from portfolio_agent.portfolio.tax import TAX_NOTE
 
 app = typer.Typer(help="Advisory-only portfolio monitoring agent. It never places trades.", no_args_is_help=True)
@@ -38,28 +35,21 @@ def _qty(v: Decimal) -> str:
 
 
 def _load(paths: list[str] | None, fmt: str | None, config: Path) -> Portfolio:
+    from portfolio_agent.services.context import load_portfolio
+
     cfg = load_config(config)
-    sources = paths or cfg.portfolio.paths
-    txs: list[Transaction] = []
-    warnings: list[Warning_] = []
-    for src in sources:
-        try:
-            res = load_transactions(src, fmt or cfg.portfolio.format, base_currency=cfg.base_currency,
-                                    fx_rate_convention=cfg.revolut.fx_rate_convention)
-        except FileNotFoundError:
-            console.print(f"[red]File not found:[/red] {escape(src)}")
-            raise typer.Exit(1) from None
-        except ParseError as exc:
-            console.print(f"[red]Cannot parse {escape(src)}:[/red] {escape(str(exc))}")
-            raise typer.Exit(1) from None
-        console.print(f"[dim]Parsed {escape(src)} as {res.detected_format}: "
-                      f"{len(res.transactions)} transactions[/dim]")
-        txs += res.transactions
-        warnings += [w.model_copy(update={"message": f"{Path(src).name}: {w.message}"}) for w in res.warnings]
-    if cfg.revolut.ticker_renames:
-        txs = apply_ticker_renames(txs, cfg.revolut.ticker_renames)
-    txs += corporate_action_transactions(cfg.revolut.corporate_actions, {})
-    return build_portfolio(txs, cfg.base_currency, initial_warnings=warnings)
+    log: list[str] = []
+    try:
+        pf = load_portfolio(cfg, paths, fmt, log)
+    except FileNotFoundError as exc:
+        console.print(f"[red]File not found:[/red] {escape(str(exc.filename or exc))}")
+        raise typer.Exit(1) from None
+    except ParseError as exc:
+        console.print(f"[red]Cannot parse statement:[/red] {escape(str(exc))}")
+        raise typer.Exit(1) from None
+    for line in log:
+        console.print(f"[dim]{escape(line)}[/dim]")
+    return pf
 
 
 def _render(pf: Portfolio, show_lots: bool, cfg_path: Path) -> None:
@@ -139,11 +129,6 @@ def import_cmd(
         print(json.dumps(pf.model_dump(mode="json"), indent=2, default=str))
         return
     _render(pf, lots, config)
-
-
-def _not_yet(phase: int) -> None:
-    console.print(f"[yellow]Not implemented yet. Arrives in Phase {phase}.[/yellow]")
-    raise typer.Exit(2)
 
 
 RefreshOpt = Annotated[bool, typer.Option("--refresh", help="Ignore the cache and fetch fresh data")]
@@ -371,6 +356,245 @@ def _research(cfg, store):
 
 
 @app.command()
+def risk(config: ConfigOpt = Path("config.yaml"), refresh: RefreshOpt = False) -> None:
+    """Profile check: target progress, risk fit, historical stress vs your drawdown limit, review flags."""
+    from portfolio_agent.assessment import assess
+    from portfolio_agent.risk_review import build_risk_review
+
+    cfg = load_config(config)
+    pf = _load(None, None, config)
+    provider = _provider(config, refresh)
+    with console.status("Fetching market data and replaying past sell-offs…"):
+        a = assess(pf, cfg, provider, include_macro=False)
+        rr = build_risk_review(pf, cfg, provider, a)
+    style = {"ok": "green", "info": "white", "review": "yellow", "warning": "bold red"}
+
+    def show(title: str, findings) -> None:
+        if not findings:
+            return
+        console.print(f"[bold]{title}[/bold]")
+        for f in findings:
+            console.print(escape(f"  • {f.text}"), style=style[f.level])
+        console.print()
+
+    console.print(escape(" | ".join(cfg.profile.summary_lines())), style="dim")
+    console.print()
+    show("Progress against your target (aspiration, not a goal to chase)", rr.progress)
+    show("Is the risk right for the target?", rr.fit)
+    show("Plausible downside vs your drawdown tolerance", rr.downside)
+    show("Concentration and size: reviews, not trades", rr.flags or [])
+    show("Does your profile agree with itself?", rr.consistency)
+    for i in [*a.issues, *rr.issues]:
+        console.print(f"[yellow]• {escape(i)}[/yellow]")
+    console.print(f"[dim italic]{DISCLAIMER}[/dim italic]")
+
+
+@app.command()
+def alerts(
+    summary: Annotated[bool, typer.Option("--assess", help="Explain each drop with Claude (needs ANTHROPIC_API_KEY)")] = False,
+    config: ConfigOpt = Path("config.yaml"),
+    refresh: RefreshOpt = False,
+) -> None:
+    """Sharp-drop alerts for holdings: what happened, business vs sentiment, valuation, options. You decide."""
+    from portfolio_agent.alerts import build_alert, detect_drops, render_alert_text
+    from portfolio_agent.assessment import assess
+    from portfolio_agent.config import Secrets
+    from portfolio_agent.llm import AnthropicLLM
+
+    cfg = load_config(config)
+    pf = _load(None, None, config)
+    provider = _provider(config, refresh)
+    with console.status("Fetching market data…"):
+        a = assess(pf, cfg, provider, include_macro=False)
+    events = detect_drops(a.histories, cfg.risk)
+    if not events:
+        console.print("No sharp drops in your holdings. No action needed.")
+        return
+    llm = None
+    if summary:
+        key = Secrets().anthropic_api_key
+        if key:
+            llm = AnthropicLLM(key.get_secret_value(), cfg.llm.summary_model, cfg.llm.max_tokens)
+        else:
+            console.print("[yellow]--assess needs ANTHROPIC_API_KEY: showing facts only.[/yellow]")
+    service = _news_service(cfg, config, refresh) if summary else None
+    for e in events:
+        prof = a.profiles.get(e.ticker)
+        bundle = None
+        res = a.resolutions.get(e.ticker)
+        if service and res and res.symbol:
+            bundle = service.collect(e.ticker, res.symbol.replace("-", "."), prof.name if prof else None,
+                                     cfg.news.lookback_days, cfg.news.max_items_per_ticker)
+        alert = build_alert(llm, e, bundle, prof, cfg.profile)
+        console.print(escape(render_alert_text(alert)))
+        console.print()
+
+
+@app.command()
+def backup(
+    keep: Annotated[int, typer.Option(help="How many nightly backups to keep")] = 14,
+    dest: Annotated[Path, typer.Option(help="Backup folder")] = Path("data/backups"),
+    config: ConfigOpt = Path("config.yaml"),
+) -> None:
+    """Snapshot the database (safe while the app runs), statements, config and profile. Never copies .env."""
+    import shutil
+    import sqlite3
+
+    from portfolio_agent.services.context import profile_path
+
+    cfg = load_config(config)
+    stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
+    folder = dest / stamp
+    folder.mkdir(parents=True, exist_ok=False)
+    db = Path(cfg.market_data.db_path)
+    if db.exists():
+        with sqlite3.connect(db) as src, sqlite3.connect(folder / db.name) as out:
+            src.backup(out)
+    for f in [*cfg.portfolio.paths, str(config), str(profile_path(config))]:
+        if Path(f).exists():
+            shutil.copy2(f, folder / Path(f).name)
+    olds = sorted(p for p in dest.iterdir() if p.is_dir())
+    for old in olds[:-keep] if keep > 0 else []:
+        shutil.rmtree(old)
+    console.print(f"Backup written to {escape(str(folder))} ({len(list(folder.iterdir()))} files); kept {min(len(olds), keep)}.")
+
+
+@app.command()
+def serve(
+    host: Annotated[str, typer.Option(help="Interface to listen on. Keep 127.0.0.1 unless behind Tailscale/VPN")] = "127.0.0.1",
+    port: Annotated[int, typer.Option(help="Web UI port")] = 8501,
+    api_port: Annotated[int, typer.Option(help="API port (always bound to 127.0.0.1)")] = 8765,
+) -> None:
+    """Run the web app: FastAPI on 127.0.0.1 plus the Streamlit UI. Needs APP_PASSWORD."""
+    import os
+    import subprocess
+    import sys
+    import time
+
+    from dotenv import load_dotenv
+
+    load_dotenv(".env", override=False)  # keys stay in the environment; nothing is written anywhere
+    if not os.environ.get("APP_PASSWORD"):
+        console.print("[red]Set APP_PASSWORD (environment or .env) first: the app holds your portfolio data.[/red]")
+        raise typer.Exit(1)
+    if not os.environ.get("APP_SECRET"):
+        console.print("[yellow]No APP_SECRET: you'll be signed out whenever the server restarts.[/yellow]")
+    if host not in ("127.0.0.1", "localhost"):
+        console.print(f"[yellow]Listening on {escape(host)}: only do this on a private network (e.g. Tailscale).[/yellow]")
+    env = {**os.environ, "AGENT_API_URL": f"http://127.0.0.1:{api_port}"}
+    app_file = Path(__file__).parent / "web" / "app.py"
+    procs = [
+        subprocess.Popen([sys.executable, "-m", "uvicorn", "portfolio_agent.api.main:app", "--host", "127.0.0.1",
+                          "--port", str(api_port), "--log-level", "warning"], env=env),
+        subprocess.Popen([sys.executable, "-m", "streamlit", "run", str(app_file), "--server.address", host,
+                          "--server.port", str(port), "--server.headless", "true",
+                          "--browser.gatherUsageStats", "false", "--client.toolbarMode", "minimal", "--runner.magicEnabled", "false",
+                          "--theme.base", "light", "--theme.primaryColor", "#2f6fdb"], env=env),
+    ]
+    console.print(f"Web app: http://{host}:{port}   (API on 127.0.0.1:{api_port}). Ctrl+C to stop.")
+    try:
+        while all(p.poll() is None for p in procs):
+            time.sleep(1)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        for p in procs:
+            p.terminate()
+        for p in procs:
+            p.wait(timeout=10)
+
+
+@app.command()
+def briefing(
+    summary: Annotated[bool, typer.Option("--assess", help="Use Claude for news and drop alerts (needs ANTHROPIC_API_KEY)")] = False,
+    all_alerts: Annotated[bool, typer.Option("--all-alerts", help="Show every current drop, ignore and keep the alert memory")] = False,
+    send: Annotated[bool, typer.Option("--send", help="Also send it to Telegram (TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID)")] = False,
+    review: Annotated[bool, typer.Option("--review/--no-review", help="Run Claude thesis reviews for flagged "
+                                                                      "holdings (uses the review model)")] = False,
+    weekly: Annotated[bool, typer.Option("--weekly", help="Full report adds 1-week moves and portfolio risk")] = False,
+    save: Annotated[bool, typer.Option("--save/--no-save", help="Write the full Markdown report to alerts.report_dir")] = True,
+    config: ConfigOpt = Path("config.yaml"),
+    refresh: RefreshOpt = False,
+) -> None:
+    """Short daily briefing: market, P&L, thesis-relevant news, thesis-review flags, any alert, or "no action
+    needed". Also logs today's recommendations (for `agent backtest`) and saves the full Markdown report."""
+    from dotenv import load_dotenv
+
+    load_dotenv(".env", override=False)
+    from portfolio_agent.alerts import build_alert, detect_drops
+    from portfolio_agent.assessment import assess
+    from portfolio_agent.briefing import build_briefing, render_briefing
+    from portfolio_agent.config import Secrets
+    from portfolio_agent.llm import AnthropicLLM, LLMError
+    from portfolio_agent.llm.summarize import summarize_news
+
+    cfg = load_config(config)
+    pf = _load(None, None, config)
+    provider = _provider(config, refresh)
+    llm = None
+    if summary:
+        key = Secrets().anthropic_api_key
+        if key:
+            llm = AnthropicLLM(key.get_secret_value(), cfg.llm.summary_model, cfg.llm.max_tokens)
+        else:
+            console.print("[yellow]--assess needs ANTHROPIC_API_KEY: using headline matching instead.[/yellow]")
+    with console.status("Building briefing…"):
+        a = assess(pf, cfg, provider)
+        service = _news_service(cfg, config, refresh)
+        news = {}
+        for p in pf.open_positions():
+            prof, res = a.profiles.get(p.ticker), a.resolutions.get(p.ticker)
+            if res is None or res.symbol is None or (prof and prof.quote_type == "ETF"):
+                continue
+            bundle = service.collect(p.ticker, res.symbol.replace("-", "."), prof.name if prof else None,
+                                     cfg.news.lookback_days, cfg.news.max_items_per_ticker)
+            result = None
+            if llm and bundle.items:
+                try:
+                    result = summarize_news(llm, bundle)
+                except LLMError as exc:
+                    a.issues.append(f"{p.ticker}: news summary failed ({exc})")
+            news[p.ticker] = (bundle, result)
+        from portfolio_agent.alerts.state import record, split_new
+        from portfolio_agent.cache import Store
+
+        store, now = Store(cfg.market_data.db_path), datetime.now(UTC)
+        events = detect_drops(a.histories, cfg.risk)
+        fresh, seen = (events, []) if all_alerts else split_new(store, events, now)
+        alerts = [build_alert(llm, e, news.get(e.ticker, (None, None))[0], a.profiles.get(e.ticker), cfg.profile)
+                  for e in fresh]
+        if not all_alerts:
+            record(store, fresh, now)
+        still_open = [f"{e.ticker} (reported {at:%d %b})" for e, at in seen]
+        from portfolio_agent.reco import assess_position, build_facts, log_recommendations
+
+        recs = [assess_position(f, cfg, a.generated_at) for f in build_facts(a, pf, cfg)]
+    if review:
+        recs = _reviews(recs, a, cfg, config, provider, refresh, {r.ticker for r in recs if r.needs_review})
+    log_recommendations(store, recs)
+    text = render_briefing(build_briefing(a, news, alerts, now, still_open, recs))
+    console.print(escape(text))
+    if save:
+        from portfolio_agent.alerts.report import build_report
+
+        out = Path(cfg.alerts.report_dir) / f"{'weekly' if weekly else 'daily'}-{a.generated_at:%Y-%m-%d}.md"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(build_report(a, recs, weekly), encoding="utf-8")
+        console.print(f"[dim]Full report: {escape(str(out))}[/dim]")
+    if send:
+        from portfolio_agent.services.telegram import TelegramError
+        from portfolio_agent.services.telegram import send as tg_send
+
+        try:
+            n = tg_send(text + "\n\nInformational only, not financial advice.")
+            console.print(f"[green]Sent to Telegram ({n} message(s)).[/green]")
+        except TelegramError as exc:
+            console.print(f"[red]Telegram: {escape(str(exc))}[/red]")
+            raise typer.Exit(1) from None
+    console.print(f"\n[dim italic]{DISCLAIMER}[/dim italic]")
+
+
+@app.command()
 def sources(config: ConfigOpt = Path("config.yaml")) -> None:
     """Show the source registry: tiers, rate limits, and which sources are usable right now."""
     from portfolio_agent.research.registry import load_registry
@@ -562,8 +786,8 @@ def history(
 def _run_cycle(cfg, config: Path, refresh: bool, weekly: bool = False, write_report: bool = False,
                alert: bool = False, quiet: bool = False, review_flagged: bool = False) -> str:
     """One assess → recommend → (report) → (alert) pass. Returns the Markdown briefing."""
-    from portfolio_agent.alerts import build_briefing
     from portfolio_agent.alerts.notify import format_alerts, mark_sent, new_alerts, select_alerts
+    from portfolio_agent.alerts.report import build_report
     from portfolio_agent.assessment import assess
     from portfolio_agent.cache import Store
     from portfolio_agent.reco import assess_position, build_facts, log_recommendations
@@ -576,7 +800,7 @@ def _run_cycle(cfg, config: Path, refresh: bool, weekly: bool = False, write_rep
         recs = _reviews(recs, a, cfg, config, provider, refresh, {r.ticker for r in recs if r.needs_review})
     store = Store(cfg.market_data.db_path)
     log_recommendations(store, recs)
-    md = build_briefing(a, recs, weekly)
+    md = build_report(a, recs, weekly)
     if write_report:
         out = Path(cfg.alerts.report_dir) / f"{'weekly' if weekly else 'daily'}-{a.generated_at:%Y-%m-%d}.md"
         out.parent.mkdir(parents=True, exist_ok=True)
@@ -608,24 +832,6 @@ def _notifier(cfg):
         console.print("[yellow]Telegram selected but TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID are not set: "
                       "printing alerts in the terminal instead.[/yellow]")
     return TerminalNotifier(console)
-
-
-@app.command()
-def briefing(
-    weekly: Annotated[bool, typer.Option("--weekly", help="Weekly review: adds 1-week moves and risk")] = False,
-    save: Annotated[bool, typer.Option("--save/--no-save", help="Write the Markdown file to alerts.report_dir")] = True,
-    send: Annotated[bool, typer.Option("--send", help="Also send any new alerts")] = False,
-    review: Annotated[bool, typer.Option("--review/--no-review", help="Run thesis reviews for flagged holdings "
-                                                                      "(uses Claude)")] = False,
-    config: ConfigOpt = Path("config.yaml"),
-    refresh: RefreshOpt = False,
-) -> None:
-    """Daily (or weekly) Markdown briefing: portfolio, markets, decisions, flags, data issues."""
-    cfg = load_config(config)
-    md = _run_cycle(cfg, config, refresh, weekly, write_report=save, alert=send, review_flagged=review)
-    from rich.markdown import Markdown
-
-    console.print(Markdown(md))
 
 
 @app.command()
@@ -684,21 +890,6 @@ def backtest(
     if res.skipped:
         console.print("[dim]Skipped: " + ", ".join(f"{k} ({v})" for k, v in res.skipped.items()) + "[/dim]")
     console.print(f"[dim italic]{DISCLAIMER}[/dim italic]")
-
-
-@app.command()
-def dashboard(port: Annotated[int, typer.Option("--port")] = 8501) -> None:
-    """Open the read-only local dashboard (needs `uv sync --extra dashboard`)."""
-    import importlib.util
-    import subprocess
-    import sys
-
-    if importlib.util.find_spec("streamlit") is None:
-        console.print("[red]Streamlit is not installed.[/red] Run: uv sync --extra dashboard")
-        raise typer.Exit(1)
-    app_path = Path(__file__).parent / "dashboard" / "app.py"
-    raise typer.Exit(subprocess.call([sys.executable, "-m", "streamlit", "run", str(app_path),
-                                      "--server.port", str(port), "--server.address", "127.0.0.1"]))
 
 
 if __name__ == "__main__":

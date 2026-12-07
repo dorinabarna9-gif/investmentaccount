@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from datetime import date, timedelta
 from typing import Any
 
@@ -115,10 +116,17 @@ class YFinanceProvider:
 
     def profile(self, symbol: str) -> Profile:
         t = self._yf.Ticker(symbol)
-        try:
-            info: dict[str, Any] = t.info or {}
-        except Exception as exc:
-            raise DataUnavailable(f"{symbol}: {type(exc).__name__}: {exc}") from exc
+        info: dict[str, Any] = {}
+        for attempt in range(3):  # Yahoo throttles bursts and then returns an empty profile; back off and retry
+            try:
+                info = t.info or {}
+            except Exception as exc:
+                if attempt == 2:
+                    raise DataUnavailable(f"{symbol}: {type(exc).__name__}: {exc}") from exc
+            if info.get("quoteType") is not None:
+                break
+            if attempt < 2:
+                time.sleep(1.5 * (attempt + 1))
         if not info or info.get("quoteType") is None:
             raise DataUnavailable(f"{symbol}: no profile returned")
         fundamentals = {ours: info[theirs] for theirs, ours in _FUNDAMENTALS.items() if info.get(theirs) is not None}

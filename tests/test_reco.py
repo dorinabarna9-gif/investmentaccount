@@ -11,6 +11,7 @@ from portfolio_agent.config import AppConfig
 from portfolio_agent.models import Transaction, TxType
 from portfolio_agent.portfolio.ledger import build_portfolio
 from portfolio_agent.reco import PositionFacts, assess_position, build_facts, log_recommendations, recent
+from portfolio_agent.reco.engine import review_flags
 
 NOW = datetime(2026, 11, 30, 22, tzinfo=UTC)
 CFG = AppConfig()
@@ -56,10 +57,20 @@ def test_overweight_gives_a_concentration_note_not_a_trim() -> None:
 
 
 def test_mandate_is_stated_as_your_preference() -> None:
-    cfg = AppConfig.model_validate({"profile": {"excluded_tickers": ["aaa"]}})
+    cfg = AppConfig.model_validate({"profile": {"style": {"exclusions": ["aaa"]}}})
     r = assess_position(facts(), cfg, NOW)
     assert r.action is None and r.flags[0].rule == "mandate"
     assert any("not a market view" in n for n in r.notes)
+
+
+def test_sector_exclusion_and_profile_limits_drive_the_flags() -> None:
+    by_sector = AppConfig.model_validate({"profile": {"style": {"exclusions": ["technology"]}}})
+    assert [f.rule for f in review_flags(facts(sector="Technology"), by_sector, NOW.date())][:1] == ["mandate"]
+    tight = AppConfig.model_validate({"profile": {"limits": {"max_position_weight": 0.05,
+                                                             "review_drawdown_from_high": -0.10}}})
+    rules = {f.rule for f in review_flags(facts(weight=0.06, from_52w_high=-0.12), tight, NOW.date())}
+    assert {"concentration", "large_drawdown"} <= rules
+    assert review_flags(facts(weight=0.06, from_52w_high=-0.12), CFG, NOW.date()) == []
 
 
 def test_missing_data_is_reported_not_filled() -> None:

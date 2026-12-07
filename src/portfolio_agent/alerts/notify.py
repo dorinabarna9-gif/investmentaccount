@@ -8,10 +8,6 @@ the message carries only tickers and rule text (no quantities or values).
 
 from __future__ import annotations
 
-import json
-import urllib.error
-import urllib.parse
-import urllib.request
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Protocol
@@ -58,22 +54,20 @@ class TerminalNotifier:
 
 
 class TelegramNotifier:
+    """Notifier wrapper around the shared Telegram sender (services.telegram)."""
+
     def __init__(self, token: str, chat_id: str, timeout: float = 15) -> None:
-        self._url = f"https://api.telegram.org/bot{token}/sendMessage"
+        self._token = token
         self.chat_id = chat_id
         self.timeout = timeout
 
     def send(self, text: str) -> None:
-        data = urllib.parse.urlencode({"chat_id": self.chat_id, "text": text[:4000]}).encode()
+        from portfolio_agent.services.telegram import TelegramError, send_to
+
         try:
-            with urllib.request.urlopen(urllib.request.Request(self._url, data=data), timeout=self.timeout) as r:
-                body = json.loads(r.read())
-        except urllib.error.HTTPError as exc:  # never include the URL: it contains the bot token
-            raise NotifyError(f"Telegram rejected the message (HTTP {exc.code}); check the token and chat id") from None
-        except (urllib.error.URLError, TimeoutError, OSError) as exc:
-            raise NotifyError(f"Could not reach Telegram: {type(exc).__name__}") from None
-        if not body.get("ok"):
-            raise NotifyError("Telegram returned ok=false")
+            send_to(self._token, self.chat_id, text, self.timeout)
+        except TelegramError as exc:
+            raise NotifyError(str(exc)) from None
 
 
 def select_alerts(recs: list[Recommendation]) -> list[Alert]:

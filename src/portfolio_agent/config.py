@@ -11,6 +11,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from portfolio_agent.news.providers import DEFAULT_RSS_GENERAL, DEFAULT_RSS_PER_TICKER
 from portfolio_agent.portfolio.corporate_actions import SpinOff
+from portfolio_agent.profile import InvestorProfile, Limits, load_profile
 
 
 class Secrets(BaseSettings):
@@ -51,29 +52,6 @@ class RevolutOptions(BaseModel):
     ticker_renames: dict[str, str] = Field(default_factory=dict)
     # Spin-offs and similar events missing from the statement.
     corporate_actions: list[SpinOff] = Field(default_factory=list)
-
-
-class RiskRules(BaseModel):
-    """Guardrails. They raise flags that trigger a thesis review; none of them decides an action on its own.
-    All percentages are fractions (0.20 = 20%)."""
-
-    max_position_weight: float = 0.20  # single stocks only
-    max_etf_weight: float | None = None  # ETFs: no cap by default (diversified funds)
-    max_sector_weight: float = 0.50
-    max_currency_weight: float = 0.70  # warning only
-    intraday_move_alert: float = 0.05
-    volume_spike_multiple: float = 2.0
-    # A drawdown this large from the 52-week high flags the holding for a thesis review. It never decides
-    # an action. Drawdown versus your own purchase price is display-only (it says nothing about the future).
-    review_drawdown_from_high: float = -0.25
-    earnings_warning_days: int = 5
-
-
-class InvestorProfile(BaseModel):
-    risk_tolerance: Literal["conservative", "balanced", "growth", "aggressive"] = "aggressive"
-    horizon: str = "3-5+ years"
-    excluded_sectors: list[str] = Field(default_factory=list)
-    excluded_tickers: list[str] = Field(default_factory=list)
 
 
 class TaxOptions(BaseModel):
@@ -136,20 +114,33 @@ class AppConfig(BaseModel):
     risk_free_rate: float = 0.02
     portfolio: PortfolioSource = Field(default_factory=PortfolioSource)
     revolut: RevolutOptions = Field(default_factory=RevolutOptions)
+    # Where the investor profile lives (relative to this config file). The profile, not config.yaml,
+    # decides risk limits, targets and behaviour; `profile` is filled in by load_config.
+    profile_path: str = "investor_profile.yaml"
     profile: InvestorProfile = Field(default_factory=InvestorProfile)
-    risk: RiskRules = Field(default_factory=RiskRules)
     tax: TaxOptions = Field(default_factory=TaxOptions)
     alerts: AlertOptions = Field(default_factory=AlertOptions)
     benchmark: str = "^GSPC"
     watchlist: list[str] = Field(default_factory=list)
 
+    @property
+    def risk(self) -> Limits:
+        """Review thresholds, owned by the investor profile."""
+        return self.profile.limits
+
 
 def load_config(path: str | Path | None = "config.yaml") -> AppConfig:
-    """Load config.yaml if it exists, otherwise use the built-in defaults."""
+    """Load config.yaml (defaults if absent) and the investor profile that sits next to it."""
     if path is None:
         return AppConfig()
     p = Path(path)
-    if not p.exists():
-        return AppConfig()
-    raw = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
-    return AppConfig.model_validate(raw)
+    raw = (yaml.safe_load(p.read_text(encoding="utf-8")) or {}) if p.exists() else {}
+    moved = sorted({"profile", "risk"} & raw.keys())
+    if moved:
+        raise ValueError(f"{p}: `{'`, `'.join(moved)}` moved to investor_profile.yaml (the single source of "
+                         "truth for risk limits and preferences). Remove it from config.yaml.")
+    cfg = AppConfig.model_validate(raw)
+    profile_file = Path(cfg.profile_path)
+    if not profile_file.is_absolute():
+        profile_file = p.parent / profile_file
+    return cfg.model_copy(update={"profile": load_profile(profile_file)})

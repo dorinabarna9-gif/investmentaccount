@@ -25,7 +25,12 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Literal
 
-from portfolio_agent.ingest.common import ParseError, ParseResult, parse_amount, parse_timestamp
+from portfolio_agent.ingest.common import (
+    ParseError,
+    ParseResult,
+    parse_amount,
+    parse_timestamp,
+)
 from portfolio_agent.models import Transaction, TxType, Warning_
 
 FxConvention = Literal["quote_per_base", "base_per_quote"]

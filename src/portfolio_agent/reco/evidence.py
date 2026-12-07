@@ -115,7 +115,8 @@ class _Pack:
 
 def build_evidence(f: PositionFacts, flags: list[Flag], history: PriceHistory | None, long_history: PriceHistory | None,
                    profile: Profile | None, fin: Financials | None, news: NewsBundle | None,
-                   share_weight: bool = False, publisher_tier=None) -> tuple[list[Evidence], list[str]]:
+                   share_weight: bool = False, publisher_tier=None,
+                   mandate: list[str] | None = None) -> tuple[list[Evidence], list[str]]:
     """Return (evidence items, data limitations). Nothing about amounts or your cost basis is included."""
     pk, gaps = _Pack(), []
 
@@ -266,9 +267,11 @@ def build_evidence(f: PositionFacts, flags: list[Flag], history: PriceHistory | 
     if not news or not news.items:
         gaps.append("no recent company news found")
 
+    for line in mandate or []:
+        pk.add("M", "investor_profile.yaml", str(date.today()), line)
     for fl in flags:
         if fl.kind == "review":
-            pk.add("M", "your config", str(date.today()), fl.detail)
+            pk.add("M", "review flag", str(date.today()), fl.detail)
     if share_weight and f.weight is not None:
         pk.add("M", "your portfolio", str(date.today()), f"Position weight {f.weight * 100:.1f}% of invested value")
     return pk.items, gaps

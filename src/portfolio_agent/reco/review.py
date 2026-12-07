@@ -71,7 +71,7 @@ class Review(BaseModel):
     exit_reason: ExitReason = Field(description="Required for Trim/Sell; 'none' otherwise")
     action_rationale: Claim
     confidence: Literal["low", "medium", "high"]
-    horizon: str
+    horizon: str = Field(description="The horizon this call is made for, in line with the investor's review horizon")
     sizing_logic: str = Field(description="How much to add or reduce and why, relative to conviction and risk")
     data_limitations: list[str]
 
@@ -79,8 +79,9 @@ class Review(BaseModel):
 SYSTEM = """You are a careful long-term equity analyst reviewing one holding for a private investor.
 
 How you think:
-- Long-term lens: the horizon is 3-5+ years. Daily moves and single headlines matter only if they change the \
-long-term picture. Say explicitly when something is noise.
+- Long-term lens: theses rest on multi-year business quality, judged against the investor's own review horizon, \
+return target and drawdown tolerance in the M items from investor_profile.yaml. Daily moves and single headlines \
+matter only if they change that picture. Say explicitly when something is noise.
 - Thesis first: judge the holding against its written thesis. If no thesis is on file, draft a sober one from the \
 evidence (it will be stored as an unconfirmed draft for the investor to check) and judge against it.
 - "Hold" is a valid and frequent answer. Do not manufacture action.

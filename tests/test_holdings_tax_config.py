@@ -2,6 +2,8 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 
+import pytest
+
 from conftest import approx
 
 from portfolio_agent.config import AppConfig, load_config
@@ -50,8 +52,17 @@ def test_config_defaults_match_profile(tmp_path: Path) -> None:
     cfg = load_config(tmp_path / "does-not-exist.yaml")
     assert cfg == AppConfig()
     assert cfg.base_currency == "EUR"
-    assert cfg.profile.risk_tolerance == "aggressive"
+    assert cfg.profile.risk.max_tolerated_drawdown_pct == 30
+    assert cfg.risk is cfg.profile.limits
     assert cfg.risk.max_position_weight == 0.20
     assert cfg.alerts.channel == "telegram"
     example = load_config(ROOT / "config.example.yaml")
-    assert example == AppConfig()  # the example documents exactly the defaults
+    assert example.model_copy(update={"profile": AppConfig().profile}) == AppConfig()  # the example documents the defaults
+    # ...and the committed profile file says what the built-in defaults say.
+    assert example.profile == AppConfig().profile
+
+
+def test_risk_and_profile_keys_moved_out_of_config(tmp_path: Path) -> None:
+    (tmp_path / "config.yaml").write_text("risk:\n  max_position_weight: 0.5\n")
+    with pytest.raises(ValueError, match="investor_profile.yaml"):
+        load_config(tmp_path / "config.yaml")

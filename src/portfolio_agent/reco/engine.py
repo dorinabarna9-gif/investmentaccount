@@ -92,8 +92,8 @@ def _p(v: float, places: int = 1) -> str:
 
 def review_flags(f: PositionFacts, cfg: AppConfig, today: date) -> list[Flag]:
     r, prof, flags = cfg.risk, cfg.profile, []
-    if f.ticker in {t.upper() for t in prof.excluded_tickers} or (f.sector and f.sector in prof.excluded_sectors):
-        flags.append(Flag("mandate", "review", "Outside your stated mandate (excluded_tickers / excluded_sectors)"))
+    if prof.excludes(f.ticker, f.sector):
+        flags.append(Flag("mandate", "review", "Outside your stated mandate (style.exclusions in investor_profile.yaml)"))
     cap = r.max_etf_weight if f.is_etf else r.max_position_weight
     if f.weight is not None and cap is not None and f.weight > cap:
         flags.append(Flag("concentration", "review", f"Position is above your {cap * 100:.0f}% limit for a single "

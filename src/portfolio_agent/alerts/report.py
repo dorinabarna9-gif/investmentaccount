@@ -1,4 +1,4 @@
-"""Daily and weekly Markdown briefings built from an Assessment and the recommendations. Facts first."""
+"""Daily and weekly full Markdown reports built from an Assessment and the recommendations. Facts first."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ def _money(v, base: str) -> str:
     return "n/a" if v is None else f"{float(v):,.2f} {base}"
 
 
-def build_briefing(a: Assessment, recs: list[Recommendation], weekly: bool = False) -> str:
+def build_report(a: Assessment, recs: list[Recommendation], weekly: bool = False) -> str:
     base, v = a.base_currency, a.valuation
     kind = "Weekly review" if weekly else "Daily briefing"
     L = [f"# {kind} — {a.generated_at:%Y-%m-%d}", "", f"_Generated {a.generated_at:%Y-%m-%d %H:%M} UTC_", ""]

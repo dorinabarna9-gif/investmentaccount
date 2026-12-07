@@ -1,6 +1,6 @@
 """Alert selection, cooldown, delivery failure handling and the Markdown briefing."""
 
-import urllib.error
+import httpx
 from datetime import UTC, date, datetime, timedelta
 
 import pytest
@@ -39,10 +39,11 @@ def test_message_has_no_amounts_and_telegram_errors_hide_the_token(monkeypatch: 
     text = format_alerts(select_alerts([rec()]))
     assert "AAA" in text and "advisory" in text
 
-    def boom(*a, **k):
-        raise urllib.error.HTTPError("https://api.telegram.org/botSECRET/sendMessage", 401, "x", None, None)
+    def rejected(url, *a, **k):
+        assert "SECRET" in url
+        return httpx.Response(401, json={"ok": False, "description": "Unauthorized"})
 
-    monkeypatch.setattr("urllib.request.urlopen", boom)
+    monkeypatch.setattr("httpx.post", rejected)
     with pytest.raises(NotifyError) as e:
         TelegramNotifier("SECRET", "1").send("hi")
     assert "SECRET" not in str(e.value) and "401" in str(e.value)

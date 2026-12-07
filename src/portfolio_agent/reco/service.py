@@ -60,7 +60,8 @@ def review_holding(rec: Recommendation, a: Assessment, cfg: AppConfig, provider:
                 gaps.append(f"financial statements unavailable: {exc}")
     evidence, ev_gaps = build_evidence(f, rec.flags, hist, long_hist, prof, fin, news,
                                        share_weight=cfg.llm.share_position_sizes,
-                                       publisher_tier=registry.publisher_tier if registry else None)
+                                       publisher_tier=registry.publisher_tier if registry else None,
+                                       mandate=cfg.profile.mandate_lines())
     gaps += ev_gaps
     if edgar is not None and is_sec_filer(f.symbol, f.is_etf):
         from portfolio_agent.research.edgar_evidence import edgar_evidence
